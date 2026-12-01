@@ -1,0 +1,57 @@
+// swift-tools-version: 5.10
+// SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import PackageDescription
+
+// steel-metal: the Steel rigid-body solver on Metal. Simulation only: no renderer, no learning code.
+let package = Package(
+    name: "steel-metal",
+    platforms: [.macOS(.v14), .iOS(.v17)],
+    products: [
+        .library(name: "Utils", targets: ["Utils"]),
+        .library(name: "Geometry", targets: ["Geometry"]),
+        .library(name: "Scene", targets: ["Scene"]),
+        .library(name: "Collision", targets: ["Collision"]),
+        .library(name: "Solver", targets: ["Solver"]),
+        // Importers: URDF, MJCF, USD (USDA text), and Newton scene folders.
+        .library(name: "Assets", targets: ["Assets"]),
+        // C ABI for the Python package (python/steel_metal): libSteelC.dylib.
+        .library(name: "SteelC", type: .dynamic, targets: ["SteelC"]),
+        .executable(name: "steel-bench", targets: ["steel-bench"]),
+    ],
+    targets: [
+        .target(name: "Utils"),
+        .target(name: "Geometry", dependencies: ["Utils"]),
+        .target(name: "Scene", dependencies: ["Utils", "Geometry"]),
+        // Broad and narrow phase producing the solver's contact stream on the CPU and on Metal
+        // (Documentation/Collision.md). Depends on Scene's contact ABI only, not on the solver.
+        .target(name: "Collision", dependencies: ["Utils", "Geometry", "Scene"], resources: [.copy("Shaders")]),
+        .target(name: "Solver", dependencies: ["Utils", "Geometry", "Scene", "Collision"], resources: [.copy("Shaders")]),
+        .target(name: "Assets", dependencies: ["Utils", "Geometry", "Scene", "Solver"]),
+        // The C ABI: CSteel holds the public header (steel.h), SteelC implements it in Swift.
+        .target(name: "CSteel", path: "Sources/SteelC/CSteel"),
+        .target(
+            name: "SteelC",
+            dependencies: ["CSteel", "Utils", "Geometry", "Scene", "Collision", "Solver", "Assets"],
+            path: "Sources/SteelC/Swift"),
+        // Per-step and per-frame timing of Newton scene folders, on either solve mode
+        // (Documentation/Performance.md).
+        .executableTarget(
+            name: "steel-bench",
+            dependencies: ["Utils", "Geometry", "Scene", "Collision", "Solver", "Assets"],
+            path: "Tools/steel-bench"),
+        .testTarget(name: "GeometryTests", dependencies: ["Utils", "Geometry", "Scene"], exclude: ["Fixtures"]),
+        .testTarget(name: "SceneTests", dependencies: ["Scene"]),
+        .testTarget(
+            name: "CollisionTests", dependencies: ["Scene", "Collision"],
+            resources: [.copy("Fixtures")]),
+        .testTarget(
+            name: "SolverTests", dependencies: ["Scene", "Collision", "Solver"]),
+        .testTarget(
+            name: "AssetsTests",
+            dependencies: ["Assets", "Scene", "Solver"],
+            resources: [.copy("Fixtures")]),
+    ],
+    swiftLanguageVersions: [.v5]
+)

@@ -1,0 +1,13 @@
+.build
+.swiftpm/
+.DS_Store
+*.profraw
+*.gputrace
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+.venv/
+
+# The native library staged into the Python package (python/stage_native.py).
+/python/steel_metal/_lib/

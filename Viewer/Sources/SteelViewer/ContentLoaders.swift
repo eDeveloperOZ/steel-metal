@@ -1,0 +1,132 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import Assets
+import Solver
+import Scene
+
+/// What a file loader gets from the command line.
+public struct ContentLoadRequest: Sendable {
+    public enum Base: String, Sendable { case asAuthored = "as-authored", fixed, floating }
+    public var url: URL
+    /// Worlds to replicate the loaded scene into.
+    public var worlds = 1
+    /// Fixed or floating root, for formats that leave it open (URDF: fixed by default; MJCF: as
+    /// authored).
+    public var base: Base = .asAuthored
+    /// Run the content's own controller (baked targets of a scene folder), if it has one.
+    public var runsController = true
+
+    public init(url: URL) { self.url = url }
+}
+
+/// The file and scene-folder formats `steel-viewer` opens by command.
+public enum ContentLoaders {
+    public typealias Loader = (ContentLoadRequest) throws -> SimulationContent
+    /// Loads the same source as its own scene for the colored step, where the source describes
+    /// more than a compiled model keeps (a scene folder's exact geometry, a description's hulls).
+    public typealias ColoredLoader = (ContentLoadRequest) throws -> SimulationContent
+
+    public struct Entry {
+        public var command: String
+        /// What the command opens, for the usage text.
+        public var summary: String
+        public var loader: Loader
+        /// Nil where the compiled model is all the colored step needs.
+        public var coloredLoader: ColoredLoader?
+
+        /// The command's content for `mode`: in the colored mode the source's own scene where
+        /// there is one, otherwise the compiled model, which the colored step packs too. It loads
+        /// again from the same source for other choices, the mode among them.
+        public func content(_ request: ContentLoadRequest, mode: SteelSolveMode) throws -> SimulationContent {
+            var content: SimulationContent
+            if mode == .colored, let coloredLoader {
+                content = try coloredLoader(request)
+            } else {
+                content = try loader(request)
+                content.mode = mode
+            }
+            content.reload = { choices in
+                var changed = request
+                changed.worlds = choices.worlds
+                return try self.content(changed, mode: choices.mode)
+            }
+            return content
+        }
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var registered: [Entry] = builtIn
+
+    /// Adds (or replaces) the loader for `command`.
+    public static func register(
+        _ command: String, summary: String, coloredLoader: ColoredLoader? = nil, loader: @escaping Loader
+    ) {
+        lock.lock()
+        defer { lock.unlock() }
+        registered.removeAll { $0.command == command }
+        registered.append(Entry(command: command, summary: summary, loader: loader, coloredLoader: coloredLoader))
+    }
+
+    public static var entries: [Entry] {
+        lock.lock()
+        defer { lock.unlock() }
+        return registered
+    }
+
+    public static func entry(_ command: String) -> Entry? { entries.first { $0.command == command } }
+
+    /// An importer's command: its asset compiles to a model for the serial solvers, and its scene
+    /// description packs for the colored step.
+    private static func importer(
+        _ command: String, summary: String, load: @escaping (ContentLoadRequest) throws -> ImportedAsset
+    ) -> Entry {
+        Entry(
+            command: command, summary: summary,
+            loader: { request in
+                try SimulationContent.asset(
+                    try load(request), name: request.url.lastPathComponent, worlds: request.worlds)
+            },
+            coloredLoader: { request in
+                guard request.worlds == 1 else {
+                    throw ViewerError.invalidArgument(
+                        "the colored step runs one world; \(request.worlds) were asked for")
+                }
+                let asset = try load(request)
+                do {
+                    return SimulationContent(
+                        name: request.url.lastPathComponent, scene: try SceneCompiler.coloredInput(asset.scene),
+                        visuals: VisualScene(description: asset.scene),
+                        collisionVisuals: VisualScene(description: asset.scene, collisionOnly: true),
+                        notes: asset.report.ignored.map { "ignored: \($0)" }
+                            + asset.report.conversions.map { "converted: \($0)" })
+                } catch {
+                    throw ViewerError.load("\(request.url.path): \(error)")
+                }
+            })
+    }
+
+    static let builtIn: [Entry] = [
+        Entry(command: "scene", summary: "a Newton scene folder (scene.json + scene.bin)",
+              loader: NewtonSceneFolderLoader.load, coloredLoader: NewtonSceneFolderLoader.loadColored),
+        importer("urdf", summary: "a URDF robot (fixed base unless --floating)") { request in
+            var options = URDFImporter.Options()
+            options.base = request.base == .floating ? .floating : .fixed
+            if options.base == .floating { options.basePose = .translation(0, 0, 1) }
+            return try URDFImporter(options: options).load(request.url)
+        },
+        importer("mjcf", summary: "a MuJoCo MJCF model (base as authored unless --fixed or --floating)") { request in
+            var options = MJCFImporter.Options()
+            switch request.base {
+            case .asAuthored: options.base = .asAuthored
+            case .fixed: options.base = .fixed
+            case .floating: options.base = .floating
+            }
+            return try MJCFImporter(options: options).load(request.url)
+        },
+        importer("usd", summary: "a USDA file with UsdPhysics rigid bodies and joints (text .usda only)") { request in
+            try USDAImporter().load(request.url)
+        },
+    ]
+}

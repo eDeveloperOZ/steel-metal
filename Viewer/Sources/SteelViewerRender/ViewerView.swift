@@ -1,0 +1,122 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import SwiftUI
+
+/// The window's content: the Metal view, the HUD (top left) and the playback controls (bottom).
+/// Keys: space plays and pauses, the right arrow steps one frame, R resets, C resets the camera.
+/// With `onMenu`, the controls start with a Menu button (the gallery uses it to go back).
+public struct ViewerView: View {
+    @ObservedObject var model: PlayerModel
+    let onMenu: (() -> Void)?
+    @State private var showsSettings = false
+
+    public init(model: PlayerModel, onMenu: (() -> Void)? = nil) {
+        self.model = model
+        self.onMenu = onMenu
+    }
+
+    public var body: some View {
+        HStack(spacing: 0) {
+            stage
+            if showsSettings, let panel = model.stage.settingsPanel {
+                Divider()
+                panel()
+            }
+        }
+    }
+
+    private var stage: some View {
+        ZStack {
+            MetalView(stage: model.stage)
+            VStack(alignment: .leading) {
+                HUDView(status: model.status)
+                Spacer()
+                HStack {
+                    Spacer()
+                    ControlBar(model: model, onMenu: onMenu)
+                    Spacer()
+                    if model.stage.settingsPanel != nil {
+                        Button {
+                            showsSettings.toggle()
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                        }
+                        .keyboardShortcut("s", modifiers: [])
+                        .help("Settings (S)")
+                        .padding(8)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    }
+                }
+            }
+            .padding(12)
+        }
+        .frame(minWidth: 640, minHeight: 420)
+    }
+}
+
+private struct MetalView: NSViewRepresentable {
+    let stage: ViewerStage
+
+    func makeNSView(context: Context) -> OrbitMTKView { OrbitMTKView(stage: stage) }
+    func updateNSView(_ view: OrbitMTKView, context: Context) {}
+}
+
+private struct HUDView: View {
+    let status: PlayerStatus
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(HUDText.lines(status), id: \.self) { Text($0) }
+            if let error = status.error {
+                Text(error).foregroundStyle(.red).frame(maxWidth: 240, alignment: .leading)
+            }
+        }
+        .font(.system(.caption, design: .monospaced))
+        .padding(8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+private struct ControlBar: View {
+    @ObservedObject var model: PlayerModel
+    let onMenu: (() -> Void)?
+    private static let speeds: [Double] = [0.1, 0.25, 0.5, 1, 2, 4]
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if let onMenu {
+                Button("Menu", action: onMenu)
+                    .help("Back to the scene gallery")
+            }
+            Button(action: model.togglePlaying) {
+                Image(systemName: model.status.isPlaying ? "pause.fill" : "play.fill").frame(width: 18)
+            }
+            .keyboardShortcut(.space, modifiers: [])
+            .help("Play or pause (space)")
+            Button(action: model.stepOnce) { Image(systemName: "forward.frame.fill") }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+                .help("Step one frame (right arrow)")
+            Button(action: model.reset) { Image(systemName: "arrow.counterclockwise") }
+                .keyboardShortcut("r", modifiers: [])
+                .help("Reset the simulation (R)")
+            Button(action: model.resetCamera) { Image(systemName: "camera.metering.center.weighted") }
+                .keyboardShortcut("c", modifiers: [])
+                .help("Reset the camera (C)")
+            if model.stage.player.supportsSpeed {
+                Picker("Speed", selection: Binding(get: { model.status.speed }, set: model.setSpeed)) {
+                    ForEach(Self.speeds, id: \.self) { Text(Self.label($0)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 300)
+                .help("Simulation speed relative to real time")
+            }
+        }
+        .padding(8)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    static func label(_ speed: Double) -> String {
+        speed < 1 ? "\(speed.formatted())x" : "\(Int(speed))x"
+    }
+}
