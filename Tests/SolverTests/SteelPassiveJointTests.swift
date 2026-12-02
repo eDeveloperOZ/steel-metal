@@ -198,6 +198,77 @@ final class SteelPassiveJointTests: XCTestCase {
         for i in result.q.indices { XCTAssertEqual(result.q[i], reference.q[i], accuracy: 0.003) }
     }
 
+    /// Under the Newton preset (semi-implicit Euler), passive joint damping is integrated
+    /// implicitly via `dt * c` on the mass diagonal, matching Newton (`newton-physics/newton#5010`)
+    /// and colored Metal: a 1 kg slider at 1 m/s with c = 100 N*s/m over dt = 0.01 s lands at
+    /// `1 / (1 + 0.01 * 100) = 0.5 m/s` (explicit damping would zero it).
+    func testNewtonPresetIntegratesPassiveDampingImplicitly() throws {
+        var m = SteelModel(
+            articulations: [
+                SteelArticulation(
+                    bodies: [SteelBody(mass: 1, inertia: F3(repeating: 1))],
+                    joints: [
+                        SteelJoint(type: .prismatic, parent: -1, child: 0, passiveDamping: 100)
+                    ])
+            ], worlds: 1, gravity: .zero)
+        m.groundEnabled = false
+        var newton = SteelOptions.newtonSteel
+        newton.iterations = 0
+        newton.velocityIterations = 0
+        newton.massMatrixInterval = 1
+
+        var cpuState = SteelState(model: m)
+        cpuState.qd[0] = 1
+        let cpu = SteelCPUSolver(model: m, options: newton)
+        try cpu.stepChecked(&cpuState, dt: 0.01)
+        XCTAssertEqual(cpuState.qd[0], 0.5, accuracy: 1e-4)
+
+        if MTLCreateSystemDefaultDevice() != nil {
+            var initial = SteelState(model: m)
+            initial.qd[0] = 1
+            let gpu = try SteelMetalSolver(model: m, options: newton)
+            gpu.upload(initial)
+            try gpu.run(steps: 1, dt: 0.01)
+            var gpuState = initial
+            gpu.download(into: &gpuState)
+            XCTAssertEqual(gpuState.qd[0], 0.5, accuracy: 1e-4)
+            XCTAssertEqual(gpuState.qd[0], cpuState.qd[0], accuracy: 1e-5)
+
+            // Reused mass factor (massMatrixInterval = 4) keeps dt * c on the diagonal across 4 steps: 0.5^4 = 0.0625.
+            var reused = newton
+            reused.massMatrixInterval = 4
+            var cpuReused = SteelState(model: m)
+            cpuReused.qd[0] = 1
+            let cpuR = SteelCPUSolver(model: m, options: reused)
+            for _ in 0..<4 { try cpuR.stepChecked(&cpuReused, dt: 0.01) }
+            XCTAssertEqual(cpuReused.qd[0], 0.0625, accuracy: 1e-4)
+            let gpuR = try SteelMetalSolver(model: m, options: reused)
+            gpuR.upload(initial)
+            try gpuR.run(steps: 4, dt: 0.01)
+            var gpuReused = initial
+            gpuR.download(into: &gpuReused)
+            XCTAssertEqual(gpuReused.qd[0], 0.0625, accuracy: 1e-4)
+            XCTAssertEqual(gpuReused.qd[0], cpuReused.qd[0], accuracy: 1e-5)
+
+            // Stiff damping (dt * c / M = 5 > 2, unstable under explicit damping): v_new = 1 / 6.
+            var stiffModel = SteelModel(
+                articulations: [
+                    SteelArticulation(
+                        bodies: [SteelBody(mass: 1, inertia: F3(repeating: 1))],
+                        joints: [SteelJoint(type: .prismatic, parent: -1, child: 0, passiveDamping: 500)])
+                ], worlds: 1, gravity: .zero)
+            stiffModel.groundEnabled = false
+            var stiffInit = SteelState(model: stiffModel)
+            stiffInit.qd[0] = 1
+            let gpuStiff = try SteelMetalSolver(model: stiffModel, options: newton)
+            gpuStiff.upload(stiffInit)
+            try gpuStiff.run(steps: 2, dt: 0.01)
+            var stiffOut = stiffInit
+            gpuStiff.download(into: &stiffOut)
+            XCTAssertEqual(stiffOut.qd[0], Float(1.0 / 36.0), accuracy: 1e-4)
+        }
+    }
+
     func testMaterialDynamicsCost() throws {
         guard let path = ProcessInfo.processInfo.environment["STEEL_PASSIVE_COST_OUTPUT"] else {
             throw XCTSkip("opt-in passive rope dynamics cost")
