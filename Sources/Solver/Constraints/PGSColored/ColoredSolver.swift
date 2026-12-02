@@ -832,6 +832,28 @@ public final class ColoredSolver {
         }
     }
 
+    /// For tests: the color that holds the tail in the last finished substep (its rows wait from
+    /// the detection, and are solved one after another).
+    func tailColor(world: Int = 0) -> Int {
+        waitUntilIdle()
+        let s = worldContents(buffers[.schedule]!, world).assumingMemoryBound(to: UInt32.self)
+        return Int(s[observationConstant("S_META") + 8])
+    }
+
+    /// For tests: the torsion rows of same-articulation contacts in the last finished substep, in
+    /// the order the dense sweep meets them, as the dense slot of each row's contact.
+    func denseTorsionContactSlots(world: Int = 0) -> [Int] {
+        waitUntilIdle()
+        let s = worldContents(buffers[.schedule]!, world).assumingMemoryBound(to: UInt32.self)
+        let art = worldContents(buffers[.articulations]!, world).assumingMemoryBound(to: Float.self)
+        let rows = min(Int(s[observationConstant("S_META") + 3]), observationConstant("MAXDENSE"))
+        let first = observationConstant("A_DENSE"), stride = observationConstant("DPS")
+        return (0..<rows).compactMap { i in
+            let o = first + i * stride
+            return art[o + 21] < -0.5 && Int(art[o]) < observationConstant("NA") ? Int(art[o + 23]) : nil
+        }
+    }
+
     /// For tests: whether the constraint family budgets dropped each contact of the last
     /// finished substep.
     func contactFamilyDrops(world: Int = 0) -> [Bool] {
@@ -842,7 +864,7 @@ public final class ColoredSolver {
     }
 
     /// For tests: the two bodies (-1 for the world) of each contact of the last finished substep,
-    /// and how many of its colors are exact.
+    /// and how many of its colors are exact (the batches and the tail follow them).
     func contactBodies(world: Int = 0) -> (pairs: [SIMD2<Int>], exactColors: Int) {
         waitUntilIdle()
         let c = worldContents(buffers[.contacts]!, world).assumingMemoryBound(to: SIMD4<Float>.self)
@@ -1122,7 +1144,7 @@ public final class ColoredSolver {
             run(loops, part: Part.bid.rawValue, groups: updateGroups, into: encoder)
             run(loops, part: Part.color.rawValue, groups: updateGroups, into: encoder)
         }
-        run(one, part: Part.finish.rawValue, into: encoder)
+        run(one, (Part.finish.rawValue, UInt32(coloringRounds)), groups: 1, name: "part \(Part.finish.rawValue)", into: encoder)
         run(loops, part: Part.storeColors.rawValue, groups: updateGroups, into: encoder)
     }
 

@@ -371,7 +371,6 @@ final class ColoredContactDetectionTests: XCTestCase {
             input.gravity = .zero
             input.substeps = 1
             input.options.contactReductionPolicy = .allWitnesses
-            input.options.propagationColorOrder = .contact
             input.options.maxPairs = cutoff
             input.options.maxContacts = cutoff + 1
             input.bodies = Array(repeating: body(at: SIMD3(0, 0, 0.099)), count: 2)
@@ -394,7 +393,6 @@ final class ColoredContactDetectionTests: XCTestCase {
             for sequenced in [false, true] {
                 input.options.sequenced = sequenced
                 let packed = try ColoredScenePacker.pack(input)
-                XCTAssertEqual(packed.constants["COLOR_ORDER"], 1)
                 XCTAssertEqual(packed.constants["WIDE"], sequenced ? 1 : 0)
                 XCTAssertEqual(packed.constants["BIG"], sequenced ? 1 : 0)
                 let solver = try ColoredSolver(scene: packed, device: device, keepsGPUWarm: false)

@@ -225,7 +225,6 @@ public struct ColoredSceneInput: Sendable {
 
     /// Solver settings, with the values an unset one takes.
     public struct Options: Sendable {
-        public var deterministic: SteelDeterminism = .notGuaranteed
         public var massMatrixInterval = 1
         public var jointLimits = false, jointFriction = false, jointVelocityLimits = false
         /// Whether a velocity limit joins the dof's other rows or is a row of its own.
@@ -273,8 +272,6 @@ public struct ColoredSceneInput: Sendable {
         public var closureCompliance = 0.02
 
         public var momentum = false
-        /// Place contacts between links of one articulation in the colored propagation sweep.
-        public var propagationColorOrder: SteelPropagationColorOrder = .native
         public var contactsThenJoints = false
         public var velocityIterations = 0.0
 

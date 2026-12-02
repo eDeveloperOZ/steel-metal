@@ -246,12 +246,8 @@ extension ColoredSceneInput.Options {
         guard response == "propagation" || (response == "immediate" && !coloredMode) else {
             throw ColoredSceneError.unsupported("solver.articulated_contact_response = " + response + " for " + solveMode)
         }
-        try requireDefault("propagation_color_order", .string("contact"))
-        if value("propagation_color_order") != nil || coloredMode {
-            // An authored Newton colored solve defaults to contact order. A caller
-            // choosing the native colored engine for a serial scene keeps its ordering.
-            propagationColorOrder = .contact
-        }
+        // `propagation_color_order` is accepted and ignored: every colored scene colors its
+        // contacts the same way.
         try requireDefault("enable_bilateral_preelimination", .bool(false))
         try requireDefault("bilateral_preelimination_include_mimics", .bool(true))
         try requireDefault("propagation_same_articulation_rows", .bool(false))
@@ -269,11 +265,7 @@ extension ColoredSceneInput.Options {
             constraintFamilies = SteelConstraintFamilyLimits(articulation: dense ?? 32, freeBody: free ?? 512,
                 propagation: propagation)
         }
-        let mode = try capacity("deterministic") ?? 0
-        guard let rawMode = Int32(exactly: mode), let mode = SteelDeterminism(rawValue: rawMode) else {
-            throw ColoredSceneError.unsupported("deterministic requires NOT_GUARANTEED (0) or RUN_TO_RUN (1)")
-        }
-        deterministic = mode
+        // `deterministic` is accepted and ignored: every run repeats bit for bit.
         massMatrixInterval = try capacity("update_mass_matrix_interval") ?? 1
         guard massMatrixInterval >= 1 else { throw ColoredSceneError.unsupported("update_mass_matrix_interval must be >= 1") }
         jointLimits = isOn("enable_joint_limits")

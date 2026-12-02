@@ -7,8 +7,8 @@ import XCTest
 import simd
 @testable import Solver
 
-/// The parts of a substep's prepare that depend on a contact's place in an order: the constraint
-/// family budgets (which contacts and joint rows are admitted) and the ordered coloring.
+/// The parts of a step that depend on a contact's place in an order: the constraint family
+/// budgets (which contacts and joint rows are admitted) and the coloring.
 final class ColoredOrderedScheduleTests: XCTestCase {
     private let dt = 1.0 / 120
 
@@ -56,10 +56,10 @@ final class ColoredOrderedScheduleTests: XCTestCase {
     }
 
     /// The budgets admit a world's joint rows first, then its contacts in contact order, greedily
-    /// (a later block that fits is admitted after an earlier one that did not) or, run to run, by
-    /// the prefix of what was requested. The expected drops and overflow flags are the ones the
-    /// single-thread reservation produced (035f800) before the threadgroup shared it; the pile
-    /// diverges from them within a frame if any admission differs.
+    /// (a later block that fits is admitted after an earlier one that did not). The drops and
+    /// overflow flags of the first frame are the ones the single-thread reservation produced
+    /// (035f800) before the threadgroup shared it. Later frames follow the pile's motion, which
+    /// the coloring shapes, so they are checked for repeating from run to run.
     func testFamilyBudgetsAdmitTheSameRowsAsTheSerialReservation() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
         // Dropped contacts as ranges ("21,23-291"), then the overflow flags of each world.
@@ -74,41 +74,30 @@ final class ColoredOrderedScheduleTests: XCTestCase {
             }
             return parts.joined(separator: ",")
         }
-        var observed: [String] = []
-        for runToRun in [false, true] {
-            let input = try pile {
-                $0.constraintFamilies = .init(articulation: 1, freeBody: 60)
-                $0.deterministic = runToRun ? .runToRun : .notGuaranteed
-            }
+        let input = try pile { $0.constraintFamilies = .init(articulation: 1, freeBody: 60) }
+        var runs: [[String]] = []
+        for _ in 0..<2 {
+            var observed: [String] = []
             let solver = try ColoredSolver(scene: ColoredScenePacker.pack(input), device: device, keepsGPUWarm: false)
             for frames in [1, 9, 30] {
                 try advance(solver, frames)
                 observed.append(ranges(solver.contactFamilyDrops()) + " / " + solver.constraintOverflow().map(String.init).joined(separator: ","))
             }
+            runs.append(observed)
         }
-        let expected: [String] = [
-            "20-21,23-291 / 5,0",
-            "27-28,31-36,41-42,45-63,65-171,173-271,273-316 / 5,0",
-            "23-315 / 5,0",
-            "20-291 / 5,0",
-            "32-173,176-318 / 5,0",
-            "20-326 / 5,0",
-        ]
-        XCTAssertEqual(observed, expected)
+        XCTAssertEqual(runs[0].first, "20-21,23-291 / 5,0")
+        XCTAssertEqual(runs[0], runs[1])
+        let expected = runs[0]
         // Contacts were dropped, and both the joint rows (1) and the contacts (4) overflowed.
         XCTAssertTrue(expected.allSatisfy { $0.hasSuffix(" / 5,0") && !$0.hasPrefix(" ") }, "\(expected)")
     }
 
-    /// The ordered coloring (longest blocks first, and the run-to-run order) colors in parallel
-    /// rounds: no exact color may hold two contacts on one moving body, and the poses repeat bit for
-    /// bit from run to run.
-    func testOrderedColorsShareNoBodyAndRepeatRunToRun() throws {
+    /// The coloring colors in parallel rounds: no exact color may hold two contacts on
+    /// one moving body, and the poses repeat bit for bit from run to run.
+    func testColorsShareNoBodyAndRepeatRunToRun() throws {
         let device = try XCTUnwrap(MTLCreateSystemDefaultDevice())
-        for order in [SteelPropagationColorOrder.contact] {
-            let input = try pile {
-                $0.deterministic = .runToRun
-                $0.propagationColorOrder = order
-            }
+        do {
+            let input = try pile { _ in }
             var runs: [[UInt32]] = []
             for run in 0..<3 {
                 let solver = try ColoredSolver(scene: ColoredScenePacker.pack(input), device: device,
@@ -124,14 +113,14 @@ final class ColoredOrderedScheduleTests: XCTestCase {
                         colored += contacts.count
                         guard color < exact else { continue }
                         let bodies = contacts.flatMap { [pairs[$0].x, pairs[$0].y] }.filter { $0 >= 0 }
-                        XCTAssertEqual(Set(bodies).count, bodies.count, "\(order), frame \(frame), color \(color)")
+                        XCTAssertEqual(Set(bodies).count, bodies.count, "frame \(frame), color \(color)")
                     }
-                    XCTAssertGreaterThan(colored, 30, "\(order), frame \(frame)")
+                    XCTAssertGreaterThan(colored, 30, "frame \(frame)")
                 }
                 runs.append(solver.bodyPoses(world: 0).map(\.bitPattern))
             }
-            XCTAssertEqual(runs[0], runs[1], "\(order)")
-            XCTAssertEqual(runs[0], runs[2], "\(order)")
+            XCTAssertEqual(runs[0], runs[1])
+            XCTAssertEqual(runs[0], runs[2])
         }
     }
 }
