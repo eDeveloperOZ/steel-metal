@@ -209,8 +209,27 @@ struct SceneValidator {
             if s.geoType == .heightField {
                 throw fail(field + ".type", "heightfields (HFIELD) are not supported; model terrain as convex pieces")
             }
-            guard s.isPlane || s.hull != nil else {
-                throw fail(field, "a non-plane shape needs a \"hull\"")
+            guard s.isPlane || s.hull != nil || s.mesh != nil else {
+                throw fail(field, "a non-plane shape needs a \"hull\" or \"mesh\"")
+            }
+            if s.mesh != nil, s.geoType != .mesh {
+                throw fail(field + ".mesh", "collision mesh is only supported for MESH shapes")
+            }
+            if let resolution = s.sdfResolution {
+                guard s.mesh != nil else {
+                    throw fail(field + ".sdf_resolution", "requires a collision \"mesh\"")
+                }
+                guard (8...256).contains(resolution) else {
+                    throw fail(field + ".sdf_resolution", "must be in 8...256, found \(resolution)")
+                }
+            }
+            if let padding = s.sdfPadding {
+                guard s.mesh != nil else {
+                    throw fail(field + ".sdf_padding", "requires a collision \"mesh\"")
+                }
+                guard padding >= 0, Float(padding).isFinite else {
+                    throw fail(field + ".sdf_padding", "must be finite and non-negative, found \(padding)")
+                }
             }
             if let hull = s.hull {
                 guard hull.facePlanes != nil else {

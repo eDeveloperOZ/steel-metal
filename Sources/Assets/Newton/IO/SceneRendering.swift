@@ -84,8 +84,8 @@ public struct SceneVisual: Decodable, Sendable {
     public var hull: SceneHullRef?
 }
 
-/// Where a visual mesh's data lives.
-public enum SceneMeshRef: Decodable, Sendable, Equatable {
+/// Where a mesh's vertex and triangle data lives (`visuals[].mesh` or `shapes[].mesh`).
+public enum SceneMeshRef: Codable, Sendable, Equatable, Hashable {
     /// Positions (float32 xyz), triangle indices (uint32) and optional UVs (float32 uv) in `scene.bin`.
     case inline(positions: BinRange, indices: BinRange, uvs: BinRange?, texture: String?, crease: Bool)
     /// A shared, content-addressed file (path relative to the scene folder): `nv` float32 xyz
@@ -109,12 +109,66 @@ public enum SceneMeshRef: Decodable, Sendable, Equatable {
             self = .file(
                 path: path, vertexCount: try c.decode(Int.self, forKey: .nv),
                 indexCount: try c.decode(Int.self, forKey: .ni), index16: index == "u16",
-                hasUVs: try c.decode(Bool.self, forKey: .uv), texture: texture, crease: crease)
+                hasUVs: try c.decodeIfPresent(Bool.self, forKey: .uv) ?? false, texture: texture, crease: crease)
         } else {
             self = .inline(
                 positions: try c.decode(BinRange.self, forKey: .v), indices: try c.decode(BinRange.self, forKey: .i),
                 uvs: try c.decodeIfPresent(BinRange.self, forKey: .uv), texture: texture, crease: crease)
         }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case let .inline(positions, indices, uvs, texture, crease):
+            try c.encode(positions, forKey: .v)
+            try c.encode(indices, forKey: .i)
+            try c.encodeIfPresent(uvs, forKey: .uv)
+            try c.encodeIfPresent(texture, forKey: .texture)
+            if crease { try c.encode(true, forKey: .crease) }
+        case let .file(path, vertexCount, indexCount, index16, hasUVs, texture, crease):
+            try c.encode(path, forKey: .file)
+            try c.encode(vertexCount, forKey: .nv)
+            try c.encode(indexCount, forKey: .ni)
+            try c.encode(index16 ? "u16" : "u32", forKey: .index)
+            try c.encode(hasUVs, forKey: .uv)
+            try c.encodeIfPresent(texture, forKey: .texture)
+            if crease { try c.encode(true, forKey: .crease) }
+        }
+    }
+
+    /// Geometry-only identity for collision mesh deduplication (ignores visual-only texture/UV/crease metadata).
+    enum CollisionKey: Hashable {
+        case inline(positions: BinRange, indices: BinRange)
+        case file(path: String, vertexCount: Int, indexCount: Int, index16: Bool)
+    }
+
+    var collisionKey: CollisionKey {
+        switch self {
+        case let .inline(positions, indices, _, _, _):
+            return .inline(positions: positions, indices: indices)
+        case let .file(path, vertexCount, indexCount, index16, _, _, _):
+            return .file(path: path, vertexCount: vertexCount, indexCount: indexCount, index16: index16)
+        }
+    }
+
+    /// Computes byte offsets for a shared binary mesh file with overflow checks.
+    static func sharedFileLayout(
+        vertexCount nv: Int, indexCount ni: Int, index16: Bool, hasUVs: Bool
+    ) -> (indexOffset: Int, uvOffset: Int, needed: Int)? {
+        guard nv >= 0, ni >= 0 else { return nil }
+        let (indexOffset, o1) = nv.multipliedReportingOverflow(by: 12)
+        let (indexBytes, o2) = ni.multipliedReportingOverflow(by: index16 ? 2 : 4)
+        let (paddedIndexBytes, o3) = indexBytes.addingReportingOverflow(3)
+        guard !o1, !o2, !o3 else { return nil }
+        let alignedIndexBytes = (paddedIndexBytes / 4) * 4
+        let (uvOffset, o4) = indexOffset.addingReportingOverflow(alignedIndexBytes)
+        let (uvBytes, o5) = nv.multipliedReportingOverflow(by: 8)
+        let (needed, o6) = hasUVs
+            ? uvOffset.addingReportingOverflow(uvBytes)
+            : indexOffset.addingReportingOverflow(indexBytes)
+        guard !o4, !o5, !o6 else { return nil }
+        return (indexOffset, uvOffset, needed)
     }
 }
 
@@ -156,24 +210,23 @@ public struct SceneRendering: Sendable {
                     "cannot read shared mesh file (\(error.localizedDescription))")
             }
             let file = SceneBinary(name: path, data: data)
-            let indexOffset = 12 * nv
-            let indexBytes = ni * (index16 ? 2 : 4)
-            let uvOffset = indexOffset + (indexBytes + 3) / 4 * 4
-            let needed = hasUVs ? uvOffset + 8 * nv : indexOffset + indexBytes
-            guard nv >= 0, ni >= 0, needed <= data.count else {
+            guard let layout = SceneMeshRef.sharedFileLayout(
+                vertexCount: nv, indexCount: ni, index16: index16, hasUVs: hasUVs),
+                layout.needed <= data.count
+            else {
                 throw SteelSceneError(
                     .binaryOutOfBounds, file: path, field: field,
-                    "\(nv) vertices and \(ni) \(index16 ? "u16" : "u32") indices\(hasUVs ? " with UVs" : "") need \(needed) bytes; the file has \(data.count)"
+                    "\(nv) vertices and \(ni) \(index16 ? "u16" : "u32") indices\(hasUVs ? " with UVs" : "") do not fit the file's \(data.count) bytes"
                 )
             }
             let indices =
                 index16
-                ? file.readU16(byteOffset: indexOffset, count: ni).map(UInt32.init)
-                : file.read(byteOffset: indexOffset, count: ni) { $0 }
+                ? file.readU16(byteOffset: layout.indexOffset, count: ni).map(UInt32.init)
+                : file.read(byteOffset: layout.indexOffset, count: ni) { $0 }
             return SceneVisualMesh(
                 positions: file.read(byteOffset: 0, count: 3 * nv) { Float(bitPattern: $0) },
                 indices: indices,
-                uvs: hasUVs ? file.read(byteOffset: uvOffset, count: 2 * nv) { Float(bitPattern: $0) } : nil,
+                uvs: hasUVs ? file.read(byteOffset: layout.uvOffset, count: 2 * nv) { Float(bitPattern: $0) } : nil,
                 texture: texture, crease: crease)
         }
     }
