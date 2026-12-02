@@ -131,6 +131,9 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
     // Narrow phase and export.
     private let counters, dispatchArgs, manifolds, manifoldOfPair: MTLBuffer
     private let manifoldOverflow, pairExtraStarts: MTLBuffer
+    /// The extra contact rows' place in the stream: each candidate's rows and their scan in
+    /// candidate order, so the order is a function of the state (nil without extra rows).
+    private let orderedExtraRows: (count: MTLBuffer, start: MTLBuffer, total: MTLBuffer)?
     private let records, materials, pairContactCounts, pairShapes, pairFeatures, pairWorlds, header: MTLBuffer
     private var shapeIdentities, worldOrigins, worldPairDemand, worldFailures: MTLBuffer
 
@@ -324,6 +327,11 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
         manifolds = try buffer(contactPairCapacity * collisionManifoldStride(contactSlots: collisionConvexMaxContacts), "manifolds")
         manifoldOverflow = try buffer(overflowRowCapacity * 32, "extra manifold rows")
         pairExtraStarts = try buffer(overflowRowCapacity > 0 ? contactPairCapacity * 4 : 0, "extra contact row starts")
+        orderedExtraRows = overflowRowCapacity > 0
+            ? (try buffer(pairCapacity * 4, "ordered extra row counts"),
+               try buffer(pairCapacity * 4, "ordered extra row starts"),
+               try buffer(4, "ordered extra row total"))
+            : nil
         manifoldOfPair = try buffer(pairCapacity * 4, "manifoldOfPair")
 
         let slots = contactPairCapacity * collisionConvexMaxContacts + overflowRowCapacity
@@ -1116,6 +1124,18 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
             e.setBytes(&candidateCapacity, length: 4, index: 3)
         }
         try scanActivePairs(capacity: pairCapacity)
+        if let ordered = orderedExtraRows {
+            // The narrow phase reserves extra rows in thread-arrival order; their place in the
+            // stream comes from a scan in candidate order instead. The pair scan's metadata (the
+            // active candidate prefix) serves this scan too; its own total keeps the pair total
+            // for the header.
+            dispatchIndirect(encoder, "rigid_contact_flag_extra_rows") { e in
+                e.setBuffers([self.manifolds, self.manifoldOfPair, self.counters, ordered.count],
+                             offsets: [0, 0, 0, 0], range: 0..<4)
+                e.setBytes(&candidateCapacity, length: 4, index: 4)
+            }
+            encodeActivePairScan(encoder, input: ordered.count, output: ordered.start, total: ordered.total)
+        }
         var extraCapacity = UInt32(overflowRowCapacity)
         dispatch(encoder, "rigid_contact_export_header", 1) { e in
             e.setBuffers([self.counters, self.header, self.scanTotal], offsets: [0, 0, 0], range: 0..<3)
@@ -1139,6 +1159,8 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
             e.setBuffer(self.manifoldOfPair, offset: 0, index: 19)
             e.setBuffer(self.manifoldOverflow, offset: 0, index: 20)
             e.setBuffer(self.pairExtraStarts, offset: 0, index: 21)
+            // Read only when the producer has extra rows (then the scan above exists).
+            e.setBuffer(self.orderedExtraRows?.start ?? self.pairExtraStarts, offset: 0, index: 22)
         }
         encoder.endEncoding()
     }
@@ -1206,19 +1228,25 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
     /// Scan only the current device-counted candidate prefix. Stale tails are
     /// never read. The middle kernel always runs so an empty prefix clears total.
     private func encodeActivePairScan(_ encoder: MTLComputeCommandEncoder) {
+        encodeActivePairScan(encoder, input: pairScanCount, output: pairScanStart, total: scanTotal)
+    }
+
+    private func encodeActivePairScan(
+        _ encoder: MTLComputeCommandEncoder, input: MTLBuffer, output: MTLBuffer, total: MTLBuffer
+    ) {
         let threads = MTLSize(width: Self.scanThreadgroup, height: 1, depth: 1)
         encoder.setComputePipelineState(library.pipeline("scan_blocks"))
-        encoder.setBuffers([pairScanCount, pairScanStart, scanBlockSums], offsets: [0, 0, 0], range: 0..<3)
+        encoder.setBuffers([input, output, scanBlockSums], offsets: [0, 0, 0], range: 0..<3)
         encoder.setBuffer(scanMetadata, offset: 0, index: 3)
         encoder.dispatchThreadgroups(
             indirectBuffer: scanMetadata, indirectBufferOffset: 8, threadsPerThreadgroup: threads)
         encoder.setComputePipelineState(library.pipeline("scan_block_sums"))
         encoder.setBuffer(scanBlockSums, offset: 0, index: 0)
         encoder.setBuffer(scanMetadata, offset: 4, index: 1)
-        encoder.setBuffer(scanTotal, offset: 0, index: 2)
+        encoder.setBuffer(total, offset: 0, index: 2)
         encoder.dispatchThreadgroups(MTLSize(width: 1, height: 1, depth: 1), threadsPerThreadgroup: threads)
         encoder.setComputePipelineState(library.pipeline("scan_add_offsets"))
-        encoder.setBuffers([pairScanStart, scanBlockSums], offsets: [0, 0], range: 0..<2)
+        encoder.setBuffers([output, scanBlockSums], offsets: [0, 0], range: 0..<2)
         encoder.setBuffer(scanMetadata, offset: 0, index: 2)
         encoder.dispatchThreadgroups(
             indirectBuffer: scanMetadata, indirectBufferOffset: 20, threadsPerThreadgroup: threads)
