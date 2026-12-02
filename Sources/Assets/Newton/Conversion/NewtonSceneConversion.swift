@@ -30,7 +30,8 @@ public enum NewtonSceneConversion {
     public static let defaultAngularDamping = 0.05
 
     /// The description of `scene` and the Newton-level approximations made (lenient), or the first
-    /// one as a `SceneCompileError` (strict).
+    /// one as a `SceneCompileError` (strict). Triangle-mesh colliders without triangle data are
+    /// recorded in `issues` in both modes (`SceneFeature.meshHull`), as one entry for the scene.
     public static func description(
         of scene: SteelScene, lenient: Bool = false, acceptsColoredSolveMode: Bool = false
     ) throws
@@ -127,6 +128,12 @@ struct NewtonSceneConverter {
         .unsupported(SceneCompileIssue(feature, location, detail))
     }
 
+    /// Recorded in both modes: a substitution that changes the physics but that the importer cannot
+    /// tell from an intended one, so strict mode must not reject it.
+    mutating func note(_ feature: SceneFeature, _ location: String, _ detail: String) {
+        issues.append(SceneCompileIssue(feature, location, detail))
+    }
+
     mutating func convert() throws -> SceneDescription {
         var d = SceneDescription(name: doc.demo)
         d.gravity = doc.gravity.simd
@@ -161,6 +168,7 @@ struct NewtonSceneConverter {
                 .init(follower: m.follower, leader: m.leader, offset: m.c0, scale: m.c1, enabled: m.enabled))
         }
         d.shapes = try (0..<scene.shapes.count).map { try convertShape($0, settings: settings) }
+        if let issue = scene.hullOnlyMeshIssue { note(issue.feature, issue.location, issue.detail) }
         d.excludedShapePairs = doc.filters.map { SceneDescription.ShapePair($0.a, $0.b) }
         d.visuals = try NewtonSceneVisuals.visuals(of: scene)
         d.camera = scene.rendering.document.camera.map { .init(eye: $0.eye.simd, target: $0.target.simd) }
@@ -344,7 +352,8 @@ struct NewtonSceneConverter {
 
     /// Spheres and capsules from their analytic form, boxes from their extents (exported or the
     /// centred hull's bounds), triangle meshes with `mesh` data as cooked `MeshSDF`, and everything
-    /// else as the exported hull.
+    /// else as the exported hull. A triangle mesh without `mesh` data collides as its hull, which
+    /// `SteelScene.hullOnlyMeshIssue` reports.
     mutating func geometry(_ i: Int) throws -> SceneDescription.Geometry {
         let s = scene.shapes[i]
         let loc = "shapes[\(i)]"
@@ -417,3 +426,38 @@ func element<T>(_ array: [T]?, _ index: Int) -> T? {
 
 /// Newton's name for a description body state (`body_q` frame, COM velocity).
 public typealias NewtonBodyState = SceneBodyState
+
+extension SteelScene {
+    /// The triangle-mesh shapes with a hull but no triangle data: they collide as the hull, which
+    /// is convex where the reference engine's mesh may not be.
+    func hullOnlyMeshShapes() -> [Int] {
+        shapes.indices.filter { shapes[$0].geoType == .mesh && shapeMesh[$0] == nil && shapeHull[$0] != nil }
+    }
+
+    /// One `meshHull` issue naming every hull-only mesh shape, or nil when there is none. Both
+    /// importers record it in strict and lenient mode alike: the data cannot tell a deliberately
+    /// convex piece from a mesh whose triangles were lost.
+    var hullOnlyMeshIssue: SceneCompileIssue? {
+        let indices = hullOnlyMeshShapes()
+        guard !indices.isEmpty else { return nil }
+        let n = indices.count
+        return SceneCompileIssue(
+            .meshHull, "shapes",
+            "\(n) mesh collider\(n == 1 ? " has" : "s have") no triangle data and collide\(n == 1 ? "s" : "") "
+                + "as \(n == 1 ? "its convex hull" : "their convex hulls"), which fills holes and cavities: "
+                + "shapes \(Self.indexRanges(indices))")
+    }
+
+    /// `[0, 3...7, 9]`: sorted indices with consecutive runs folded.
+    static func indexRanges(_ indices: [Int]) -> String {
+        var parts: [String] = []
+        var k = 0
+        while k < indices.count {
+            var end = k
+            while end + 1 < indices.count && indices[end + 1] == indices[end] + 1 { end += 1 }
+            parts.append(end == k ? "\(indices[k])" : "\(indices[k])...\(indices[end])")
+            k = end + 1
+        }
+        return "[" + parts.joined(separator: ", ") + "]"
+    }
+}
