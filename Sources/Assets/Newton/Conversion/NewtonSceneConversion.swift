@@ -95,7 +95,9 @@ struct NewtonMeshSDFCache {
             vertices: mesh.vertices,
             normals: Array(repeating: .zero, count: mesh.vertices.count),
             triangles: mesh.triangles.map { (Int($0.x), Int($0.y), Int($0.z)) })
-        let field = try MeshSDF(mesh: soup, resolution: resolution, padding: padding)
+        // The reference grid: the mesh bounds grown by the padding, `resolution` cells across the
+        // longest padded side, samples on the padded box faces.
+        let field = try MeshSDF(mesh: soup, maxResolution: resolution, margin: padding)
         fields[key] = field
         return field
     }

@@ -45,7 +45,8 @@ final class USDAImporterTests: XCTestCase {
             """
         let shape = try XCTUnwrap(USDAImporter().load(text: source).scene.shapes.first { $0.name == "/tetrahedron" })
         guard case let .meshSDF(field) = shape.geometry else { return XCTFail("expected mesh SDF geometry") }
-        XCTAssertEqual(field.voxelSize, 1.0 / 16)
+        // Reference grid: (1 m + 2 x 0.2 m padding) / 16 cells.
+        XCTAssertEqual(field.voxelSize, 1.4 / 16, accuracy: 1e-7)
         XCTAssertTrue(field.topology.isClosedManifold)
         XCTAssertLessThan(try XCTUnwrap(field.sample(SIMD3(repeating: -0.25))).distance, 0)
     }

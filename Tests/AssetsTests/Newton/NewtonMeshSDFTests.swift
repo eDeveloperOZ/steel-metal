@@ -7,6 +7,7 @@ import simd
 import XCTest
 @testable import Assets
 import Geometry
+import Utils
 import Scene
 @testable import Solver
 
@@ -248,7 +249,8 @@ final class NewtonMeshSDFTests: XCTestCase {
                 return XCTFail("expected cooked MeshSDF geometries for shapes 0 and 2")
             }
             XCTAssertTrue(first === second, "shapes sharing the same mesh and SDF settings should share one MeshSDF")
-            XCTAssertEqual(first.voxelSize, 0.60 / 32, accuracy: 1e-5)
+            // Reference grid: (0.60 m + 2 x 0.02 m padding) / 32 cells.
+            XCTAssertEqual(first.voxelSize, 0.64 / 32, accuracy: 1e-5)
 
             let colored = try ColoredSceneInput(newtonScene: scene)
             XCTAssertEqual(colored.shapes.count, 3)
@@ -340,6 +342,45 @@ final class NewtonMeshSDFTests: XCTestCase {
         XCTAssertEqual(colored.shapes[0].geometry, .meshSDF)
         XCTAssertEqual(colored.shapes[0].torsionRadius, 0.01, accuracy: 1e-9)
         XCTAssertFalse(colored.shapes[0].meshSDF === colored.shapes[2].meshSDF)
+    }
+
+    /// `sdf_resolution` and `sdf_padding` follow the reference grid: the mesh bounds grown by the
+    /// padding, `sdf_resolution` cells across the longest padded side, samples on the padded faces.
+    func testSceneMeshSDFUsesTheReferenceGrid() throws {
+        let dir = try makeTroughSceneFolder(sdfResolution: 32, sdfPadding: 0.02)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let scene = try SteelScene.load(from: dir)
+        let (description, _) = try NewtonSceneConversion.description(of: scene)
+        guard case let .meshSDF(field) = description.shapes[0].geometry else { return XCTFail("expected a MeshSDF") }
+        // Trough bounds 0.60 x 0.60 x 0.25 m, padded by 0.02 m: 0.64 x 0.64 x 0.29 m.
+        let extent = SIMD3<Double>(0.64, 0.64, 0.29)
+        let target = extent.max() / 32
+        let dims = SIMD3<Int>(Int((extent.x / target).rounded(.up)) + 1, Int((extent.y / target).rounded(.up)) + 1,
+                              Int((extent.z / target).rounded(.up)) + 1)
+        XCTAssertEqual(field.dimensions, dims)
+        for axis in 0..<3 {
+            XCTAssertEqual(Double(field.cellSize[axis]), extent[axis] / Double(dims[axis] - 1), accuracy: 1e-7)
+            // The grid's first and last samples sit on the padded box faces.
+            XCTAssertEqual(Double(field.origin[axis]), -extent[axis] / 2, accuracy: 1e-6)
+        }
+    }
+
+    /// A small part with fine resolution and wide padding: the padding enlarges the domain rather
+    /// than adding cells at the fine size, so the grid stays within 257 samples per axis.
+    func testSmallPaddedMeshSDFStaysWithinTheReferenceGrid() throws {
+        // A 25 x 25 x 9 mm box at the largest resolution with 1 cm of padding.
+        let h = SIMD3<Float>(0.0125, 0.0125, 0.0045)
+        let corners: [F3] = [
+            F3(-h.x, -h.y, -h.z), F3(h.x, -h.y, -h.z), F3(h.x, h.y, -h.z), F3(-h.x, h.y, -h.z),
+            F3(-h.x, -h.y, h.z), F3(h.x, -h.y, h.z), F3(h.x, h.y, h.z), F3(-h.x, h.y, h.z),
+        ]
+        let triangles = [(0, 2, 1), (0, 3, 2), (4, 5, 6), (4, 6, 7), (0, 1, 5), (0, 5, 4),
+                         (2, 3, 7), (2, 7, 6), (0, 4, 7), (0, 7, 3), (1, 2, 6), (1, 6, 5)]
+        let mesh = SurfaceMesh(vertices: corners, normals: [], triangles: triangles)
+        let field = try MeshSDF(mesh: mesh, maxResolution: 256, margin: 0.01)
+        XCTAssertEqual(field.dimensions.max(), 257)
+        XCTAssertEqual(Double(field.voxelSize), 0.045 / 256, accuracy: 1e-8)
+        XCTAssertLessThanOrEqual(field.dimensions.x * field.dimensions.y * field.dimensions.z, 257 * 257 * 257)
     }
 
     func testSceneMeshRefCodableRoundTripAndSharedFileOverflowProtection() throws {

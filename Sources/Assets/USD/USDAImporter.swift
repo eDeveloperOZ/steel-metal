@@ -420,7 +420,7 @@ struct USDABuilder {
                     normals: Array(repeating: .zero, count: m.positions.count),
                     triangles: m.triangles.map { (Int($0.x), Int($0.y), Int($0.z)) })
                 do {
-                    geometry = .meshSDF(try MeshSDF(mesh: soup, resolution: Int(sdfResolution), padding: Float(padding)))
+                    geometry = .meshSDF(try MeshSDF(mesh: soup, maxResolution: Int(sdfResolution), margin: Float(padding)))
                 } catch {
                     throw invalid(prim, "steel:sdfResolution", "could not cook collision mesh: \(error)")
                 }
