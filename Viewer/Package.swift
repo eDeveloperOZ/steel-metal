@@ -50,11 +50,16 @@ let package = Package(
                 .product(name: "Solver", package: "steel-metal"),
                 .product(name: "Assets", package: "steel-metal"),
             ]),
-        .executableTarget(name: "steel-viewer", dependencies: ["SteelViewer"]),
+        .target(name: "SteelViewerEditor", dependencies: [
+            "SteelViewer",
+            .product(name: "Scene", package: "steel-metal"),
+            .product(name: "Assets", package: "steel-metal"),
+        ]),
+        .executableTarget(name: "steel-viewer", dependencies: ["SteelViewer", "SteelViewerEditor"]),
         .testTarget(
             name: "SteelViewerTests",
             dependencies: [
-                "SteelViewer", "SteelViewerRender",
+                "SteelViewer", "SteelViewerRender", "SteelViewerEditor",
                 .product(name: "Scene", package: "steel-metal"),
                 .product(name: "Solver", package: "steel-metal"),
                 .product(name: "Assets", package: "steel-metal"),

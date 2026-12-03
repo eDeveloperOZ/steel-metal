@@ -21,6 +21,8 @@ final class OrbitMTKView: MTKView {
         /// A camera gesture by `button`, with the pointer's last position (top-left origin).
         case camera(CameraGesture, button: Int, last: CGPoint)
     }
+    var onClick: ((PointerRay) -> Void)?
+    private var clickStart: CGPoint?
     private var interaction: Interaction?
 
     private var cursor = NSCursor.arrow {
@@ -98,11 +100,16 @@ final class OrbitMTKView: MTKView {
 
     override func mouseMoved(with event: NSEvent) {
         guard interaction == nil else { return }
-        cursor = stage.player.canPull(at: ray(event)) ? .openHand : .arrow
+        cursor = onClick != nil ? .crosshair : (stage.player.canPull(at: ray(event)) ? .openHand : .arrow)
     }
 
     override func mouseDown(with event: NSEvent) {
         guard interaction == nil else { return }
+        if onClick != nil {
+            clickStart = location(event)
+            begin(.left, event)
+            return
+        }
         if stage.player.grab(ray(event)) {
             interaction = .pulling
             cursor = .closedHand
@@ -137,6 +144,10 @@ final class OrbitMTKView: MTKView {
             stage.player.drag(ray(event))
         case .camera(let gesture, let button, let last):
             let now = location(event)
+            if let start = clickStart {
+                guard hypot(now.x - start.x, now.y - start.y) > 4 else { return }
+                clickStart = nil
+            }
             interaction = .camera(gesture, button: button, last: now)
             let dx = Float(now.x - last.x), dy = Float(now.y - last.y), height = Float(bounds.height)
             moveCamera { camera in
@@ -165,8 +176,13 @@ final class OrbitMTKView: MTKView {
         default:
             return
         }
+        if let start = clickStart, event.buttonNumber == 0 {
+            let end = location(event)
+            if hypot(end.x - start.x, end.y - start.y) <= 4 { onClick?(ray(event)) }
+        }
+        clickStart = nil
         interaction = nil
-        cursor = stage.player.canPull(at: ray(event)) ? .openHand : .arrow
+        cursor = onClick != nil ? .crosshair : (stage.player.canPull(at: ray(event)) ? .openHand : .arrow)
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -193,5 +209,6 @@ final class OrbitMTKView: MTKView {
         var camera = OrbitCamera(renderer: stage.renderer)
         change(&camera)
         camera.apply(to: stage.renderer)
+        if isPaused { needsDisplay = true }
     }
 }
