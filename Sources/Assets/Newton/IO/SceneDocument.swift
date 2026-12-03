@@ -382,7 +382,9 @@ public struct SceneShape: Codable, Sendable {
         case torsionRadius = "torsion_radius"
     }
 
+    /// Cells across the longest side of the padded mesh box (the reference `sdf_max_resolution`).
     public static let defaultSDFResolution = 96
+    /// Distance [m] the SDF box extends past the mesh bounds on every side (the reference SDF margin).
     public static let defaultSDFPadding = 0.01
 
     public var isPlane: Bool { plane == true }

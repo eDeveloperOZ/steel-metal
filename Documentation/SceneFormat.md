@@ -7,11 +7,24 @@ A folder contains `scene.json` and `scene.bin`. The JSON describes bodies, joint
 | `fps`, `substeps`, `iterations` | Frame rate, substeps per frame and solver sweeps per substep. The nominal substep lasts `1 / (fps × substeps)` seconds. |
 | `bodies` | SI units. Pose is the world transform of the body origin, stored as xyz followed by a quaternion in xyzw order. Center of mass is in the body frame. Inertia is about that center. |
 | `joints` | Parent and child body indices, attachment frames, axes and coordinate/DOF ranges. The child transform is `worldFromParent × X_p × jointMotion(q) × inverse(X_c)`. D6 linear axes precede angular axes. |
-| `shapes`, `filters`, `visuals` | Collider geometry, material and local pose. `MESH` shapes may carry triangle mesh data (`mesh`, with optional `sdf_resolution` and `sdf_padding`) to cook a `MeshSDF`. A `MESH` shape without `mesh` collides as its `hull`, which fills the mesh's holes and cavities. [Hull-only mesh colliders](#hull-only-mesh-colliders) Filters exclude pairs of shape indices. Visuals are separate rendering geometry. |
+| `shapes`, `filters`, `visuals` | Collider geometry, material and local pose. `MESH` shapes may carry triangle mesh data (`mesh`, with optional `sdf_resolution` and `sdf_padding`) to cook a `MeshSDF` ([Mesh SDF grid](#mesh-sdf-grid)). A `MESH` shape without `mesh` collides as its `hull`, which fills the mesh's holes and cavities. [Hull-only mesh colliders](#hull-only-mesh-colliders) Filters exclude pairs of shape indices. Visuals are separate rendering geometry. |
 | `worlds` | Optional assignments of bodies, joints and articulations. World −1 denotes global entities. |
 | `solver` | Optional Newton settings. Import checks whether the chosen solve path can represent them. [Newton feature parity](NewtonFeatureParity.md) |
 
 A binary reference such as `{"off": 32, "n": 6}` starts at byte 32 and spans six four-byte elements, ending at byte 56. The field determines whether those elements are little-endian float32 or uint32. Offsets must be four-byte aligned and the range must fit the file. [Binary reader](../Sources/Assets/Newton/IO/SceneBinary.swift)
+
+## Mesh SDF grid
+
+A `MESH` shape with `mesh` data cooks its distance field on the reference engine's grid:
+
+- the domain is the mesh bounds grown by `sdf_padding` (metres, default 0.01) on every side;
+- the target cell is the domain's longest side divided by `sdf_resolution` (8 to 256, default 96);
+- each axis has `ceil(extent / cell) + 1` samples spread evenly across its extent, so samples sit on the
+  domain faces.
+
+These are the reference engine's `sdf_max_resolution` and SDF margin, so the same settings give the same cell size
+and sample positions. The largest grid is 257 x 257 x 257 samples, whatever the padding. USD meshes use the same
+grid for `steel:sdfResolution` and `steel:sdfPadding`.
 
 ## Hull-only mesh colliders
 
