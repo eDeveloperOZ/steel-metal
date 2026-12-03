@@ -58,7 +58,7 @@ public struct ViewerArguments {
         return """
             usage:
             \(loaders)
-              steel-viewer edit [robot.xml]               start an empty scene with an optional robot shortcut
+              steel-viewer edit [robot.xml]               start an empty editor with an optional MJCF catalog entry
               steel-viewer gallery <directory>            the scenes listed in <directory>/index.json
 
             options:

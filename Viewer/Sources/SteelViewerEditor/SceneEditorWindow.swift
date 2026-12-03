@@ -10,8 +10,9 @@ import UniformTypeIdentifiers
 public enum SceneEditorWindow {
     public static func run(suggestedRobot: URL?) throws {
         let editor = try SceneEditor()
+        let catalog = try EditorCatalog(suggestedRobot: suggestedRobot)
         ViewerWindow.run(title: "Scene Editor — steel-viewer") { _ in
-            EditorView(editor: editor, suggestedRobot: suggestedRobot)
+            EditorView(editor: editor, catalog: catalog)
         }
         editor.stopPreview()
     }
@@ -19,61 +20,73 @@ public enum SceneEditorWindow {
 
 struct EditorView: View {
     @ObservedObject var editor: SceneEditor
-    let suggestedRobot: URL?
-    @State private var confirmsNewScene = false
+    @ViewState var catalog: EditorCatalog
+    @ViewState private var confirmsNewScene = false
 
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Button("New Scene") {
-                    if !editor.table.isEmpty { confirmsNewScene = true }
-                }
-                .keyboardShortcut("n", modifiers: .command)
-                .disabled(editor.table.isEmpty)
+                Button("New Scene") { confirmsNewScene = true }
+                    .keyboardShortcut("n", modifiers: .command)
+                    .disabled(editor.scene.isEmpty)
                 if editor.preview == nil {
-                    if let suggestedRobot, editor.table.robot == nil {
-                        Button("Add " + suggestedRobot.deletingPathExtension().lastPathComponent) {
-                            attempt { try editor.addRobot(suggestedRobot) }
+                    Menu("Add Robot") {
+                        ForEach(catalog.robots) { robot in
+                            Button(robot.name) { attempt { try editor.addRobot(robot.url, name: robot.name) } }
+                        }
+                        Divider()
+                        Button("Import MJCF…") { importRobot() }
+                    }
+                    .fixedSize()
+                    Menu("Add Object") {
+                        ForEach(EditorCatalog.objects) { object in
+                            Button(object.name) { attempt { try editor.addObject(object) } }
                         }
                     }
-                    Button(editor.table.robot == nil ? "Import Robot…" : "Replace Robot…") { importRobot() }
-                    Button("Add Table") { attempt { try editor.addTable() } }
-                        .disabled(editor.table.hasTable)
-                    Button("Add Cube") { attempt { try editor.addCube() } }
-                        .disabled(editor.table.cube != nil)
-                    Button("Delete Cube") { attempt { try editor.deleteSelectedCube() } }
+                    .fixedSize()
+                    Divider().frame(height: 16)
+                    Button("Delete", systemImage: "trash") { deleteSelection() }
                         .keyboardShortcut(.delete, modifiers: [])
-                        .disabled(!editor.selected)
+                        .disabled(editor.selectedID == nil)
                 }
                 Spacer()
                 Button(editor.preview == nil ? "Play" : "Return to Edit") { attempt { try editor.togglePreview() } }
-                    .disabled(editor.table.isEmpty)
+                    .disabled(editor.scene.isEmpty)
             }
             .padding(10)
             Divider()
             if let preview = editor.preview {
                 ViewerView(model: preview)
             } else {
-                ViewerCanvas(
-                    stage: editor.stage,
-                    onDelete: editor.selected ? { attempt { try editor.deleteSelectedCube() } } : nil
-                ) {
-                    ray in attempt { try editor.click(ray) }
-                }
-                .overlay(alignment: .bottom) {
-                    if editor.table.cube != nil {
-                        Text(
-                            editor.selected
-                                ? "Click a surface to place the cube, click it again to deselect, or press Delete."
-                                : "Click the cube to select it."
-                        )
-                        .padding(8).background(.regularMaterial, in: Capsule()).padding(10)
-                        .allowsHitTesting(false)
+                HStack(spacing: 0) {
+                    if !editor.scene.isEmpty {
+                        List(selection: Binding(get: { editor.selectedID }, set: { editor.select($0) })) {
+                            Section("Scene") {
+                                ForEach(editor.scene.entities) { item in
+                                    Text(item.name).tag(item.id)
+                                }
+                            }
+                        }
+                        .accessibilityLabel("Scene items")
+                        .listStyle(.sidebar)
+                        .frame(width: 170)
+                        .onDeleteCommand(perform: deleteSelection)
+                        Divider()
+                    }
+                    ViewerCanvas(stage: editor.stage, onDelete: editor.selectedID == nil ? nil : deleteSelection) {
+                        ray in attempt { try editor.click(ray) }
+                    }
+                    .overlay(alignment: .bottom) {
+                        if let name = editor.selectedName {
+                            Text("\(name) selected. Click a surface to place, or click it again to deselect.")
+                                .padding(8).background(.regularMaterial, in: Capsule()).padding(10)
+                                .allowsHitTesting(false)
+                        }
                     }
                 }
             }
         }
-        .frame(minWidth: 850, minHeight: 460)
+        .frame(minWidth: 680, minHeight: 460)
         .confirmationDialog(
             "Discard this scene and start a new one?", isPresented: $confirmsNewScene, titleVisibility: .visible
         ) {
@@ -93,12 +106,19 @@ struct EditorView: View {
         do { try operation() } catch { editor.error = String(describing: error) }
     }
 
+    private func deleteSelection() {
+        attempt { try editor.deleteSelection() }
+    }
+
     private func importRobot() {
         let panel = NSOpenPanel()
         panel.title = "Import a fixed-base MJCF robot"
         panel.allowedContentTypes = [.xml]
-        if let suggestedRobot { panel.directoryURL = suggestedRobot.deletingLastPathComponent() }
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        attempt { try editor.addRobot(url) }
+        attempt {
+            let robot = EditorCatalog.Robot(file: url)
+            try editor.addRobot(url, name: robot.name)
+            catalog.remember(robot)
+        }
     }
 }

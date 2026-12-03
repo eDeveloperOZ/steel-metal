@@ -24,8 +24,8 @@ final class EditorGroundTests: XCTestCase {
             XCTAssertGreaterThan(changed, ground.width * ground.height / 10)
 
             stage.quality.groundPlane = true
-            try editor.addTable()
-            try editor.addCube()
+            try editor.addObject(EditorCatalog.table)
+            try editor.addObject(EditorCatalog.cube)
             XCTAssertTrue(stage.rendererOptions.showsGroundPlane)
             try editor.togglePreview()
             defer { stage.player.stop() }

@@ -3,13 +3,16 @@
 
 import SwiftUI
 
+// Use the property wrapper with Command Line Tools SDKs that omit the SwiftUI State macro plug-in.
+package typealias ViewState<Value> = SwiftUI.State<Value>
+
 /// The window's content: the Metal view, the HUD (top left) and the playback controls (bottom).
 /// Keys: space plays and pauses, the right arrow steps one frame, R resets, C resets the camera.
 /// With `onMenu`, the controls start with a Menu button (the gallery uses it to go back).
 public struct ViewerView: View {
     @ObservedObject var model: PlayerModel
     let onMenu: (() -> Void)?
-    @State private var showsSettings = false
+    @ViewState private var showsSettings = false
 
     public init(model: PlayerModel, onMenu: (() -> Void)? = nil) {
         self.model = model

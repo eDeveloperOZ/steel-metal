@@ -14,21 +14,24 @@ Space pauses or resumes playback. Right arrow advances one frame, R resets the s
 
 ## Scene editor
 
-Start a new scene from the repository root:
+Double-click **New Scene.command** at the top of the cloned repository in Finder. From Terminal, run the same launcher from the repository root:
 
 ```sh
-swift run -c release --package-path Viewer steel-viewer edit
+"./New Scene.command"
 ```
 
-The window opens on the checkerboard floor. Choose **Add Table**, **Add Cube**, or **Import Robot…**
-to add your first object. The cube is 3 cm wide and can rest on the floor or on the table. For a
-fixed-base MJCF robot, select its XML file with its meshes in the layout the model expects. Passing
-the XML path after `edit` adds a shortcut to the toolbar.
+The first launch needs internet access to fetch the renderer and takes longer while Swift compiles it. The Command Line Tools listed in the [requirements](../README.md#requirements) are sufficient.
 
-Click the cube to select it. Click it again to cancel, or click an empty spot on the floor or tabletop
-to place it. **Delete Cube** and the Delete key remove the selected cube. You can then add another.
-Drag to orbit and scroll to zoom.
+The window opens on the checkerboard floor. Choose **Add Object → Table**, **Add Robot → Two-link arm**, then **Add Object → Cube**. The bundled arm uses the same importer as a robot you supply. Click the cube to select it, then click the tabletop or floor to place it. Click the selected cube again to cancel. Drag to orbit and scroll to zoom.
 
-**Play** starts the simulation. **Return to Edit** restores the arrangement from before playback.
-**New Scene** (⌘N) starts over in the same window and asks before discarding your objects.
-Edits last for the lifetime of the window.
+**Play** starts the simulation. **Return to Edit** restores the arrangement from before playback. Select any item in the scene list or click its geometry, then choose **Delete** or press the Delete key. Clicking any link of a robot selects the whole robot. You can add multiple copies of the same item. **New Scene** (⌘N) starts over in the same window and asks before discarding your objects. Edits last for the lifetime of the window.
+
+Choose **Add Robot → Import MJCF…** for a fixed-base robot. Keep its XML file and meshes in their expected relative locations. Imported robots appear in the menu for the session. To offer a local robot directly in the menu, pass its XML path after `edit`:
+
+```sh
+swift run -c release --package-path Viewer steel-viewer edit path/to/robot.xml
+```
+
+### Extend the menus
+
+To contribute a robot, add its licensed MJCF and any required meshes under [Resources/Robots](../Viewer/Sources/SteelViewerEditor/Resources/Robots) and register the model in [catalog.json](../Viewer/Sources/SteelViewerEditor/Resources/Robots/catalog.json). To add a built-in object, define its geometry as a scene description and register an entry in [EditorCatalog.swift](../Viewer/Sources/SteelViewerEditor/EditorCatalog.swift). The entry inserts an instance using its local origin and footprint. The editor handles listing, picking and deletion for every entry. Follow the project's [asset licensing guidelines](../CONTRIBUTING.md#third-party-code-and-assets).

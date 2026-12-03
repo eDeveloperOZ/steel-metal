@@ -16,7 +16,7 @@ final class EmptyScenePlayer: Player {
         isPlaying: false, speed: 1, error: nil, notes: [])
 
     init(device: MTLDevice, textures: SceneTextures? = nil) throws {
-        let visuals = VisualScene(description: Tabletop().description)
+        let visuals = VisualScene(description: EditorScene().description)
         renderScene = try RenderScene(device: device, visuals: visuals, worlds: 1, poses: [], textures: textures)
     }
 
