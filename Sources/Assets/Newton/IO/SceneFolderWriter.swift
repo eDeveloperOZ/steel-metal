@@ -12,11 +12,11 @@ public enum SceneFolderWriter {
         try scene.validate()
         guard scene.worldCount == 1, scene.worldGravities.isEmpty,
             scene.bodies.allSatisfy({ $0.world == 0 && $0.passthrough == nil }),
-            scene.actuators.isEmpty, scene.importedEqualities.isEmpty, scene.solver.solveMode == .serial
+            scene.importedEqualities.isEmpty, scene.solver.solveMode == .serial
         else {
             throw SteelSceneError.invalid(
                 "scene",
-                "export currently requires a single serial world without actuators, source equalities or passthrough bodies"
+                "export currently requires a single serial world without source equalities or passthrough bodies"
             )
         }
 
@@ -69,6 +69,7 @@ public enum SceneFolderWriter {
                     follower: $0.follower, leader: $0.relationship.leader,
                     c0: $0.relationship.offset, c1: $0.relationship.scale, enabled: $0.enabled)
             },
+            metalActuators: scene.actuators.isEmpty ? nil : scene.actuators,
             targets: BinRange(off: 0, n: 0), targetFrames: 0, driven: 0, integralCount: 0, demo: scene.name,
             solver: SceneSolverOptions(raw: options))
         let camera = scene.camera.map { SceneCamera(eye: vector($0.eye), target: vector($0.target)) }
@@ -185,6 +186,14 @@ private struct FolderGeometry {
                 }
             }
             h = try ConvexHull(points: corners)
+        case .sphere(let r):
+            h = try sampledHull { $0 * Float(r) }
+        case .capsule(let r, let half):
+            h = try sampledHull { $0 * Float(r) + SIMD3(0, 0, $0.z >= 0 ? Float(half) : -Float(half)) }
+        case .cylinder(let r, let half, let barrel):
+            h = try sampledHull {
+                BodyShape.cylinder.curvedSupport(direction: $0, size: SIMD3(Float(r), Float(half), Float(barrel)))
+            }
         default: throw SteelSceneError.invalid("geometry", "export of \(geometry.name) is not implemented")
         }
         return SceneHullRef(
@@ -194,6 +203,19 @@ private struct FolderGeometry {
                     [$0.x.bitPattern, $0.y.bitPattern, $0.z.bitPattern, $0.w.bitPattern]
                 }), faceStart: append(h.faceStart), faceVerts: append(h.faceVertices), nv: h.vertices.count,
             nf: h.faceCount)
+    }
+
+    /// The folder format requires a fallback hull even when it also specifies the analytic collider.
+    private func sampledHull(_ support: (SIMD3<Float>) -> SIMD3<Float>) throws -> ConvexHull {
+        var points: [SIMD3<Float>] = []
+        for latitude in 0...12 {
+            let elevation = Float.pi * (Float(latitude) / 12 - 0.5)
+            for sector in 0..<24 {
+                let angle = 2 * Float.pi * Float(sector) / 24
+                points.append(support(SIMD3(cos(elevation) * cos(angle), cos(elevation) * sin(angle), sin(elevation))))
+            }
+        }
+        return try ConvexHull(points: points)
     }
 
     mutating func shape(_ s: SceneDescription.Shape) throws -> SceneShape {
@@ -212,9 +234,20 @@ private struct FolderGeometry {
             if case .rectangularPlane(let half) = s.geometry { shape.scale = SceneVec3(half.x, half.y, 0) }
         default:
             shape.hull = try hull(s.geometry)
-            if case .box(let half) = s.geometry {
+            switch s.geometry {
+            case .box(let half):
                 shape.type = SceneGeoType.box.rawValue
                 shape.box = SceneFolderWriter.vector(half)
+            case .sphere(let r):
+                shape.type = SceneGeoType.sphere.rawValue
+                shape.prim = ScenePrimitive(kind: 1, r: r, h: 0)
+            case .capsule(let r, let half):
+                shape.type = SceneGeoType.capsule.rawValue
+                shape.prim = ScenePrimitive(kind: 2, r: r, h: half)
+            case .cylinder(let r, let half, let barrel):
+                shape.type = SceneGeoType.cylinder.rawValue
+                shape.scale = SceneVec3(r, half, barrel)
+            default: break
             }
         }
         return shape

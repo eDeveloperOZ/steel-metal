@@ -45,6 +45,7 @@ final class SceneFolderWriterTests: XCTestCase {
         original.joints[hinge].dofs[0].drive = .init(
             stiffness: 10, damping: 2, targetPosition: 0.6, targetVelocity: 0.1)
         original.joints[hinge].dofs[0].upper = 1.25
+        original.actuators = [.init(name: "servo", joint: hinge, kind: .position, controlRange: -0.8...0.8)]
         original.camera = .init(eye: SIMD3(2, 3, 4), target: SIMD3(0, 0, 1))
         let saved = root.appendingPathComponent("saved")
         try SceneFolderWriter.write(original, to: saved)
@@ -55,6 +56,7 @@ final class SceneFolderWriterTests: XCTestCase {
         let folder = try SteelScene.load(from: moved)
         let restored = try NewtonSceneConversion.description(of: folder).description
         XCTAssertEqual(restored.name, original.name)
+        XCTAssertEqual(restored.actuators, original.actuators)
         XCTAssertEqual(restored.camera, original.camera)
         XCTAssertEqual(restored.bodies.count, 2)
         XCTAssertEqual(restored.bodies.map(\.name), original.bodies.map(\.name))
@@ -94,6 +96,21 @@ final class SceneFolderWriterTests: XCTestCase {
         XCTAssertEqual(folder.bodies.twist?.map(\.angular), states.map { SIMD3<Double>($0.angularVelocity) })
     }
 
+    func testCurvedCollidersKeepAnalyticDimensions() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var scene = SceneDescription(name: "Primitives")
+        scene.bodies = [.box(name: "body", mass: 1, halfExtents: .one)]
+        scene.joints = [.fixed("root", parent: nil, child: 0, parentFrame: .identity)]
+        let geometry: [SceneDescription.Geometry] = [
+            .sphere(radius: 0.03), .capsule(radius: 0.02, halfLength: 0.08), .cylinder(radius: 0.05, halfLength: 0.02),
+        ]
+        scene.shapes = geometry.map { .init(body: 0, geometry: $0) }
+        try SceneFolderWriter.write(scene, to: folder)
+        let restored = try NewtonSceneConversion.description(of: SteelScene.load(from: folder)).description
+        XCTAssertEqual(restored.shapes.map(\.geometry), geometry)
+    }
+
     func testUnsupportedColliderLeavesNoPartialExport() throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -102,9 +119,9 @@ final class SceneFolderWriterTests: XCTestCase {
         var scene = SceneDescription(name: "unsupported")
         scene.bodies = [.box(name: "body", mass: 1, halfExtents: .one)]
         scene.joints = [.free("root", child: 0, pose: .identity)]
-        scene.shapes = [.init(name: "sphere", body: 0, geometry: .sphere(radius: 1))]
+        scene.shapes = [.init(name: "cone", body: 0, geometry: .cone(radius: 1, halfLength: 1))]
         XCTAssertThrowsError(try SceneFolderWriter.write(scene, to: root.appendingPathComponent("saved"))) { error in
-            XCTAssertTrue(String(describing: error).contains("sphere"))
+            XCTAssertTrue(String(describing: error).contains("cone"))
         }
         XCTAssertTrue(try fm.contentsOfDirectory(atPath: root.path).isEmpty)
     }
