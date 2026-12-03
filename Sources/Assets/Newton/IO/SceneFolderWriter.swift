@@ -1,0 +1,236 @@
+// SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
+// SPDX-License-Identifier: Apache-2.0
+
+import Foundation
+import Scene
+import Solver
+
+/// Writes the authored bodies, joints, initial state and geometry to a new Newton scene folder.
+/// Meshes are already in local coordinates in SceneDescription and are embedded in scene.bin.
+public enum SceneFolderWriter {
+    public static func write(_ scene: SceneDescription, to folder: URL) throws {
+        try scene.validate()
+        guard scene.worldCount == 1, scene.worldGravities.isEmpty,
+            scene.bodies.allSatisfy({ $0.world == 0 && $0.passthrough == nil }),
+            scene.actuators.isEmpty, scene.importedEqualities.isEmpty, scene.solver.solveMode == .serial
+        else {
+            throw SteelSceneError.invalid(
+                "scene",
+                "export currently requires a single serial world without actuators, source equalities or passthrough bodies"
+            )
+        }
+
+        let compiled = try SceneCompiler.compile(scene)
+        let cpu = try SteelCPUSolver(
+            model: compiled.model, options: compiled.options, configuration: compiled.configuration,
+            capacity: compiled.capacity)
+        let states = compiled.bodyStates(cpu.worldBodyStates(compiled.initialState))
+        let bodies = SceneBodies(
+            count: scene.bodies.count, mass: scene.bodies.map(\.mass),
+            inertia: scene.bodies.map { .init(rowMajor: $0.inertia) },
+            com: scene.bodies.map { vector($0.centerOfMass) },
+            q: states.map { .init(position: SIMD3<Double>($0.position), rotation: SIMD4<Double>($0.rotation.vector)) },
+            twist: states.map {
+                .init(linear: SIMD3<Double>($0.linearVelocity), angular: SIMD3<Double>($0.angularVelocity))
+            },
+            label: scene.bodies.map(\.name), kinematic: scene.bodies.map(\.kinematic),
+            noGravity: scene.bodies.map { !$0.affectedByGravity }, angularDamping: scene.bodies.map(\.angularDamping),
+            maxLinearVelocity: scene.bodies.map(\.maxLinearSpeed),
+            maxAngularVelocity: scene.bodies.map(\.maxAngularSpeed),
+            maxDepenetrationVelocity: scene.bodies.map(\.maxDepenetrationSpeed),
+            linearDamping: scene.bodies.map(\.linearDamping))
+        var geometry = FolderGeometry()
+        let shapes = try scene.shapes.map { try geometry.shape($0) }
+        let visuals = try scene.visuals.map { try geometry.visual($0) }
+        let joints = try jointArrays(scene, compiled: compiled)
+        var options: [String: JSONValue] = [
+            "enable_joint_limits": .bool(true), "enable_joint_velocity_limits": .bool(true),
+            "enable_joint_friction": .bool(true),
+            "articulated_contact_response": .string(
+                scene.solver.articulatedContactResponse == .propagation ? "propagation" : "immediate"),
+        ]
+        let drives = scene.joints.flatMap(\.dofs).compactMap(\.drive)
+        // A finite force bound chooses a constraint row unless the drive clamps explicit effort only.
+        let bounded = drives.filter { $0.maxForce != nil }
+        if let first = bounded.first {
+            guard bounded.allSatisfy({ $0.clampsExplicitEffort == first.clampsExplicitEffort }),
+                first.clampsExplicitEffort || drives.count == bounded.count
+            else {
+                throw SteelSceneError.invalid("joints", "a folder has one drive mode for all joints")
+            }
+            options["drive_mode"] = .string(first.clampsExplicitEffort ? "augmented" : "rows")
+        }
+        let document = SceneDocument(
+            gravity: vector(scene.gravity), fps: 1 / scene.timing.frameDuration, substeps: scene.timing.substeps,
+            iterations: scene.solver.options.iterations, bodies: bodies, joints: joints, shapes: shapes,
+            filters: scene.excludedShapePairs.map { SceneShapePair($0.a, $0.b) },
+            mimics: scene.mimicConstraints.map {
+                .init(
+                    follower: $0.follower, leader: $0.relationship.leader,
+                    c0: $0.relationship.offset, c1: $0.relationship.scale, enabled: $0.enabled)
+            },
+            targets: BinRange(off: 0, n: 0), targetFrames: 0, driven: 0, integralCount: 0, demo: scene.name,
+            solver: SceneSolverOptions(raw: options))
+        let camera = scene.camera.map { SceneCamera(eye: vector($0.eye), target: vector($0.target)) }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let json = try encoder.encode(FolderDocument(document: document, visuals: visuals, camera: camera))
+        let fm = FileManager.default
+        let staging = folder.deletingLastPathComponent().appendingPathComponent(".steel-scene-" + UUID().uuidString)
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: staging) }
+        try geometry.data.write(to: staging.appendingPathComponent("scene.bin"))
+        try json.write(to: staging.appendingPathComponent("scene.json"))
+        _ = try SteelScene.load(from: staging)
+        try fm.moveItem(at: staging, to: folder)
+    }
+
+    private static func jointArrays(_ scene: SceneDescription, compiled: CompiledScene) throws -> SceneJoints {
+        let joints = scene.joints
+        var types = [Int](), dimensions = [SceneDofDim]()
+        var articulations = Array(repeating: -1, count: joints.count)
+        for (steel, index) in compiled.sceneJointOfSteelJoint.enumerated() {
+            articulations[index] = joints[index].sourceArticulation ?? Int(compiled.model.jointArticulation[steel])
+        }
+        var q = [Double](), qd = [Double](), targets = [Double]()
+        for joint in joints {
+            let type: SceneJointType
+            let linear: Int
+            switch joint.kind {
+            case .fixed: (type, linear) = (.fixed, 0)
+            case .revolute: (type, linear) = (.revolute, 0)
+            case .prismatic: (type, linear) = (.prismatic, 1)
+            case .ball: (type, linear) = (.ball, 0)
+            case .free: (type, linear) = (.free, 3)
+            case .distance: (type, linear) = (.distance, 3)
+            case .d6(let l, _): (type, linear) = (.d6, l)
+            case .cable: throw SteelSceneError.invalid("joints", "cable export is unsupported")
+            }
+            types.append(type.rawValue)
+            dimensions.append(.init(linear: linear, angular: joint.dofs.count - linear))
+            let positions = joint.position ?? joint.kind.neutralCoordinates
+            q += positions
+            qd += joint.velocity ?? Array(repeating: 0, count: joint.dofs.count)
+            var target = positions
+            for (k, dof) in joint.dofs.enumerated() {
+                if let drive = dof.drive { target[k] = drive.targetPosition }
+            }
+            targets += target
+        }
+        let dofs = joints.flatMap(\.dofs)
+        return SceneJoints(
+            count: joints.count, type: types, parent: joints.map { $0.parent ?? -1 }, child: joints.map(\.child),
+            xP: joints.map { transform($0.parentFrame) }, xC: joints.map { transform($0.childFrame) },
+            axis: dofs.map { vector($0.axis) }, dofDim: dimensions,
+            mimicJoint: joints.map { $0.mimic?.leader ?? -1 },
+            mimicCoeffs: joints.map { .init(c0: $0.mimic?.offset ?? 0, c1: $0.mimic?.scale ?? 1) },
+            qStart: scene.coordinateStarts, qdStart: scene.dofStarts, articulation: articulations,
+            enabled: joints.map(\.loopEnabled),
+            q: q, armature: dofs.map(\.armature), ke: dofs.map { $0.drive?.stiffness ?? 0 },
+            kd: dofs.map { $0.drive?.damping ?? 0 },
+            effort: dofs.map { $0.drive?.maxForce ?? 0 },
+            lower: dofs.map { $0.lower.isFinite ? $0.lower : -NewtonSceneConversion.unlimitedPositionBound },
+            upper: dofs.map { $0.upper.isFinite ? $0.upper : NewtonSceneConversion.unlimitedPositionBound },
+            velLimit: dofs.map { $0.velocityLimit ?? NewtonSceneConversion.unlimitedVelocityBound },
+            friction: dofs.map(\.friction),
+            frictionLoadCoefficient: dofs.map(\.frictionLoadCoefficient), springStiffness: dofs.map(\.passiveStiffness),
+            springRef: dofs.map(\.springReference), passiveDamping: dofs.map(\.passiveDamping),
+            targetQ: targets, targetQd: dofs.map { $0.drive?.targetVelocity ?? 0 }, label: joints.map(\.name), qd: qd)
+    }
+
+    fileprivate static func vector(_ v: SIMD3<Double>) -> SceneVec3 { SceneVec3(v.x, v.y, v.z) }
+    fileprivate static func transform(_ p: ScenePose) -> SceneTransform {
+        .init(position: p.position, rotation: p.rotation.vector)
+    }
+}
+
+private struct FolderDocument: Encodable {
+    let document: SceneDocument
+    let visuals: [SceneVisual]
+    let camera: SceneCamera?
+    enum Keys: String, CodingKey { case visuals, info, camera }
+    func encode(to encoder: Encoder) throws {
+        try document.encode(to: encoder)
+        var root = encoder.container(keyedBy: Keys.self)
+        try root.encode(visuals, forKey: .visuals)
+        if let camera {
+            var info = root.nestedContainer(keyedBy: Keys.self, forKey: .info)
+            try info.encode(camera, forKey: .camera)
+        }
+    }
+}
+
+private struct FolderGeometry {
+    var data = Data()
+
+    mutating func append(_ words: [UInt32]) -> BinRange {
+        let range = BinRange(off: data.count, n: words.count)
+        words.map(\.littleEndian).withUnsafeBytes { data.append(contentsOf: $0) }
+        return range
+    }
+
+    mutating func positions(_ vertices: [SIMD3<Float>]) -> BinRange {
+        append(vertices.flatMap { [$0.x.bitPattern, $0.y.bitPattern, $0.z.bitPattern] })
+    }
+
+    mutating func hull(_ geometry: SceneDescription.Geometry) throws -> SceneHullRef {
+        let h: ConvexHull
+        switch geometry {
+        case .convexHull(let existing): h = existing
+        case .box(let half):
+            var corners = [SIMD3<Float>]()
+            for x: Float in [-1, 1] {
+                for y: Float in [-1, 1] {
+                    for z: Float in [-1, 1] { corners.append(SIMD3(x, y, z) * SIMD3<Float>(half)) }
+                }
+            }
+            h = try ConvexHull(points: corners)
+        default: throw SteelSceneError.invalid("geometry", "export of \(geometry.name) is not implemented")
+        }
+        return SceneHullRef(
+            verts: positions(h.vertices),
+            facePlanes: append(
+                h.facePlanes.flatMap {
+                    [$0.x.bitPattern, $0.y.bitPattern, $0.z.bitPattern, $0.w.bitPattern]
+                }), faceStart: append(h.faceStart), faceVerts: append(h.faceVertices), nv: h.vertices.count,
+            nf: h.faceCount)
+    }
+
+    mutating func shape(_ s: SceneDescription.Shape) throws -> SceneShape {
+        var shape = SceneShape(
+            label: s.name, color: s.color.map(SceneFolderWriter.vector), visible: s.visible,
+            body: s.body ?? -1, xf: SceneFolderWriter.transform(s.pose), type: SceneGeoType.convexMesh.rawValue,
+            mu: s.material.friction, gap: s.gap, margin: s.surfaceMargin, adhesion: s.adhesion,
+            restitution: s.material.restitution, muTorsional: s.material.torsionalFriction,
+            muRolling: s.material.rollingFriction,
+            group: s.collisionGroup, world: s.world, condim: s.material.contactDimension,
+            ke: s.material.contactStiffness, kd: s.material.contactDamping, torsionRadius: s.minTorsionalPatchRadius)
+        switch s.geometry {
+        case .plane, .rectangularPlane:
+            shape.type = SceneGeoType.plane.rawValue
+            shape.plane = true
+            if case .rectangularPlane(let half) = s.geometry { shape.scale = SceneVec3(half.x, half.y, 0) }
+        default:
+            shape.hull = try hull(s.geometry)
+            if case .box(let half) = s.geometry {
+                shape.type = SceneGeoType.box.rawValue
+                shape.box = SceneFolderWriter.vector(half)
+            }
+        }
+        return shape
+    }
+
+    mutating func visual(_ v: SceneDescription.Visual) throws -> SceneVisual {
+        var visual = SceneVisual(
+            label: v.name, body: v.body ?? -1, xf: SceneFolderWriter.transform(v.pose),
+            color: SceneFolderWriter.vector(v.color))
+        switch v.geometry {
+        case .mesh(let mesh):
+            let verts = positions(mesh.positions)
+            let indices = append(mesh.triangles.flatMap { [$0.x, $0.y, $0.z] })
+            visual.mesh = .inline(positions: verts, indices: indices, uvs: nil, texture: nil, crease: mesh.flatShaded)
+        case .shape(let geometry): visual.hull = try hull(geometry)
+        }
+        return visual
+    }
+}

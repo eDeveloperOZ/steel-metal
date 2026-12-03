@@ -13,6 +13,31 @@ A folder contains `scene.json` and `scene.bin`. The JSON describes bodies, joint
 
 A binary reference such as `{"off": 32, "n": 6}` starts at byte 32 and spans six four-byte elements, ending at byte 56. The field determines whether those elements are little-endian float32 or uint32. Offsets must be four-byte aligned and the range must fit the file. [Binary reader](../Sources/Assets/Newton/IO/SceneBinary.swift)
 
+## Saving an imported model from Swift
+
+Import a model and write its initial scene to a new folder in an existing directory:
+
+```swift
+import Assets
+
+let scene = try MJCFImporter().load(modelURL).scene
+try SceneFolderWriter.write(scene, to: destinationURL)
+let saved = try SteelScene.load(from: destinationURL)
+```
+
+You can move the resulting folder as a unit. The writer embeds visual triangles and convex hulls in
+`scene.bin`, including geometry that came from an external mesh. It keeps shape and visual colors,
+local transforms, joint coordinates and velocities, body poses and the initial camera. It only
+publishes the new folder after validating its contents. An existing destination is preserved.
+
+The initial writer supports a single serial world with box, plane and convex-hull colliders, plus
+triangle-mesh, box and hull visuals. Other geometry, standalone actuator declarations, source
+equality records and passthrough bodies produce an error. This API exports an initial configuration.
+It writes the clock, iteration count and joint drive/limit settings. Other solver tuning uses
+the scene-folder reader's defaults on reload. Texture references, UVs and baked playback belong to
+the source format and are currently absent from `SceneDescription`. Saving from that description
+preserves the mesh geometry and color only.
+
 ## Mesh SDF grid
 
 A `MESH` shape with `mesh` data cooks its distance field on the reference engine's grid:

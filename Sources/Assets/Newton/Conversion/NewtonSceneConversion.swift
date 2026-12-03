@@ -328,7 +328,7 @@ struct NewtonSceneConverter {
         let authored = s.restitution ?? 0
         let restitution = settings.restitution && authored.isFinite ? min(max(authored, 0), 1) : 0
         var shape = SceneDescription.Shape(
-            name: "shape\(i)", body: s.body >= 0 ? s.body : nil, pose: pose(s.xf),
+            name: s.label ?? "shape\(i)", body: s.body >= 0 ? s.body : nil, pose: pose(s.xf),
             geometry: try geometry(i),
             material: .init(friction: s.mu * settings.frictionScale, restitution: restitution))
         shape.material.contactDimension = condim

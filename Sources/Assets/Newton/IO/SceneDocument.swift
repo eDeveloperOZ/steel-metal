@@ -321,6 +321,9 @@ public struct SceneHullRef: Codable, Hashable, Sendable {
 
 /// One collision shape (or a plane).
 public struct SceneShape: Codable, Sendable {
+    public var label: String?
+    public var color: SceneVec3?
+    public var visible: Bool?
     /// Newton's shape index (the exporter drops non-colliding shapes, so it differs from the array
     /// index in general).
     public var sid: Int?
@@ -373,7 +376,7 @@ public struct SceneShape: Codable, Sendable {
     public var scale: SceneVec3?
 
     enum CodingKeys: String, CodingKey {
-        case sid, body, xf, type, plane, hull, mesh, prim, mu, gap, margin, adhesion, restitution, box, scale
+        case label, color, visible, sid, body, xf, type, plane, hull, mesh, prim, mu, gap, margin, adhesion, restitution, box, scale
         case sdfResolution = "sdf_resolution"
         case sdfPadding = "sdf_padding"
         case muTorsional = "mu_torsional"
