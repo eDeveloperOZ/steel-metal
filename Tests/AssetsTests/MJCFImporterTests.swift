@@ -9,6 +9,33 @@ import Solver
 import XCTest
 
 final class MJCFImporterTests: XCTestCase {
+    func testDeepBodyHierarchyCanIncludeItsFingertip() throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let tip = #"<body name="fingertip"><geom type="sphere" size=".01"/></body>"#
+        try Data(tip.utf8).write(to: directory.appendingPathComponent("tip.xml"))
+
+        var chain = #"<include file="tip.xml"/>"#
+        for i in (0..<20).reversed() {
+            chain = #"<body name="link\#(i)"><joint/><geom type="sphere" size=".01"/>\#(chain)</body>"#
+        }
+        let xml = "<mujoco><worldbody>\(chain)</worldbody></mujoco>"
+        let scene = try MJCFImporter().load(xml: Data(xml.utf8), base: directory).scene
+        XCTAssertEqual(scene.bodies.map(\.name), (0..<20).map { "link\($0)" } + ["fingertip"])
+    }
+
+    func testRecursiveIncludeStillThrows() throws {
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).xml")
+        let xml = #"<mujoco><include file="\#(file.lastPathComponent)"/></mujoco>"#
+        try Data(xml.utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+
+        XCTAssertThrowsError(try MJCFImporter().load(file)) { error in
+            guard case .structure(_, "include", _) = error as? AssetImportError else { return XCTFail("\(error)") }
+        }
+    }
+
     func testImportedEqualitiesKeepInactiveRowsFramesAndScaledMimic() throws {
         let xml = """
         <mujoco><worldbody><site name="mount" pos="2 3 4"/><body name="arm"><site name="onArm" pos=".1 .2 .3"/><joint name="hinge" type="hinge"/><geom type="sphere" size=".1"/>
