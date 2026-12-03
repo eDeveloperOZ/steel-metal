@@ -21,6 +21,7 @@ final class OrbitMTKView: MTKView {
         /// A camera gesture by `button`, with the pointer's last position (top-left origin).
         case camera(CameraGesture, button: Int, last: CGPoint)
     }
+    var onDelete: (() -> Void)?
     var onClick: ((PointerRay) -> Void)?
     private var clickStart: CGPoint?
     private var interaction: Interaction?
@@ -98,6 +99,16 @@ final class OrbitMTKView: MTKView {
 
     override func cursorUpdate(with event: NSEvent) { cursor.set() }
 
+    override func keyDown(with event: NSEvent) {
+        if let onDelete, event.modifierFlags.intersection([.command, .control, .option, .shift]).isEmpty,
+            event.keyCode == 51 || event.keyCode == 117
+        {
+            onDelete()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
     override func mouseMoved(with event: NSEvent) {
         guard interaction == nil else { return }
         cursor = onClick != nil ? .crosshair : (stage.player.canPull(at: ray(event)) ? .openHand : .arrow)
@@ -106,6 +117,7 @@ final class OrbitMTKView: MTKView {
     override func mouseDown(with event: NSEvent) {
         guard interaction == nil else { return }
         if onClick != nil {
+            window?.makeFirstResponder(self)
             clickStart = location(event)
             begin(.left, event)
             return

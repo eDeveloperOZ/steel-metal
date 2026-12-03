@@ -10,6 +10,10 @@ final class EditorPlacementTests: XCTestCase {
     func testClickSelectionCancellationAndPlacement() async throws {
         try await MainActor.run {
             let editor = try SceneEditor()
+            XCTAssertTrue(editor.table.isEmpty)
+            XCTAssertTrue(editor.stage.player.renderScene.visuals.showsGround)
+            XCTAssertTrue(editor.table.description.bodies.isEmpty)
+            try editor.addTable()
             try editor.addCube()
             let initial = try XCTUnwrap(editor.table.cube)
             @MainActor func click(_ xy: SIMD2<Double>) throws {
@@ -41,6 +45,45 @@ final class EditorPlacementTests: XCTestCase {
             XCTAssertFalse(editor.selected)
             try click(destination)
             XCTAssertTrue(editor.selected)
+            try editor.deleteSelectedCube()
+            XCTAssertNil(editor.table.cube)
+            XCTAssertTrue(editor.table.hasTable)
+            try editor.addCube()
+            XCTAssertEqual(editor.table.cube, initial)
+            try editor.newScene()
+            XCTAssertTrue(editor.table.isEmpty)
+            XCTAssertTrue(editor.stage.player.renderScene.visuals.showsGround)
         }
     }
+
+    func testGroundPlacementAndDeletingLastCube() async throws {
+        try await MainActor.run {
+            let editor = try SceneEditor()
+            try editor.addCube()
+            let initial = try XCTUnwrap(editor.table.cube)
+            @MainActor func click(_ xy: SIMD2<Double>) throws {
+                let eye = SIMD3(Float(xy.x), Float(xy.y), 1)
+                try editor.click(
+                    PointerRay(origin: eye, direction: SIMD3(0, 0, -1), eye: eye, forward: SIMD3(0, 0, -1)))
+            }
+            try editor.deleteSelectedCube()
+            XCTAssertEqual(editor.table.cube, initial)
+            try click(initial)
+            let destination = SIMD2(-0.125, 0.25)
+            try click(destination)
+            XCTAssertEqual(editor.table.cube, destination)
+            XCTAssertEqual(editor.table.cubeZ, Tabletop.cubeHalf)
+            try click(destination)
+            try editor.deleteSelectedCube()
+            XCTAssertTrue(editor.table.isEmpty)
+            XCTAssertTrue(editor.table.description.bodies.isEmpty)
+            XCTAssertTrue(editor.stage.player.renderScene.visuals.showsGround)
+            try editor.addCube()
+            XCTAssertEqual(editor.table.cube, initial)
+            try editor.addTable()
+            XCTAssertEqual(editor.table.cube, initial)
+            XCTAssertEqual(editor.table.cubeZ, Tabletop.tableHeight + Tabletop.cubeHalf)
+        }
+    }
+
 }

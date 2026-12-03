@@ -56,23 +56,27 @@ public struct ViewerView: View {
 }
 
 package struct ViewerCanvas: View {
-    package init(stage: ViewerStage, onClick: ((PointerRay) -> Void)? = nil) {
+    package init(stage: ViewerStage, onDelete: (() -> Void)? = nil, onClick: ((PointerRay) -> Void)? = nil) {
         self.stage = stage
+        self.onDelete = onDelete
         self.onClick = onClick
     }
 
+    let onDelete: (() -> Void)?
     let onClick: ((PointerRay) -> Void)?
     let stage: ViewerStage
 
-    package var body: some View { MetalView(stage: stage, onClick: onClick) }
+    package var body: some View { MetalView(stage: stage, onDelete: onDelete, onClick: onClick) }
 }
 
 private struct MetalView: NSViewRepresentable {
     let stage: ViewerStage
+    let onDelete: (() -> Void)?
     let onClick: ((PointerRay) -> Void)?
 
     func makeNSView(context: Context) -> OrbitMTKView { OrbitMTKView(stage: stage) }
     func updateNSView(_ view: OrbitMTKView, context: Context) {
+        view.onDelete = onDelete
         view.onClick = onClick
         view.isPaused = onClick != nil
         view.enableSetNeedsDisplay = onClick != nil

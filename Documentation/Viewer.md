@@ -12,19 +12,23 @@ Use `mjcf` or `usd` for MJCF and USDA files, `scene` for a Newton or [steel-webg
 
 Space pauses or resumes playback. Right arrow advances one frame, R resets the scene, C resets the camera, and S opens settings. Drag empty space to orbit or a movable body to pull it.
 
-## Tabletop editor
+## Scene editor
 
-Open the editor from the repository root. An optional MJCF path adds a shortcut for that robot.
+Start a new scene from the repository root:
 
 ```sh
 swift run -c release --package-path Viewer steel-viewer edit
 ```
 
-Choose **Import Robot…** and select the robot's MJCF XML file with its meshes beside it in the
-layout the model expects. The editor starts with a table at z = 0 and imports one robot with a fixed
-base. **Add Cube** places a free 3 cm cube on the table. Click the cube and then an empty spot on the
-tabletop to place it. Clicking the selected cube again cancels. A click beyond the edge keeps the
-selection. Drag to orbit and scroll to zoom.
+The window opens on the checkerboard floor. Choose **Add Table**, **Add Cube**, or **Import Robot…**
+to add your first object. The cube is 3 cm wide and can rest on the floor or on the table. For a
+fixed-base MJCF robot, select its XML file with its meshes in the layout the model expects. Passing
+the XML path after `edit` adds a shortcut to the toolbar.
 
-**Play** runs the authored scene. **Return to Edit** restores the arrangement from before playback.
-Edits in this first version last for the lifetime of the window.
+Click the cube to select it. Click it again to cancel, or click an empty spot on the floor or tabletop
+to place it. **Delete Cube** and the Delete key remove the selected cube. You can then add another.
+Drag to orbit and scroll to zoom.
+
+**Play** starts the simulation. **Return to Edit** restores the arrangement from before playback.
+**New Scene** (⌘N) starts over in the same window and asks before discarding your objects.
+Edits last for the lifetime of the window.
