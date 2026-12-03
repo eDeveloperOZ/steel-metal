@@ -6,6 +6,79 @@ constant float flowA[3][2] = {{0}, {1}, {0.25f, 0.25f}};
 constant float flowB[3] = {1.0f / 6, 1.0f / 6, 2.0f / 3};
 constant float flowE[3] = {-1.0f / 3, -1.0f / 3, 2.0f / 3};
 constant bool FLOW_PREDICT [[function_constant(0)]];
+inline void steel_evaluate_flow_stage(constant Params& P,
+                                      const device int* topo,
+                                      const device float* dofParams,
+                                      const device XForm* xp,
+                                      const device XForm* xc,
+                                      const device float4* axes,
+                                      const device float* mass,
+                                      const device float4* principal,
+                                      const device float4* com,
+                                      device float* qStage,
+                                      const device float* vStage,
+                                      device float* acceleration,
+                                      uint art,
+                                      int slot,
+                                      bool transporting,
+                                      const thread float* raw,
+                                      const thread float* stageT,
+                                      thread float* kq,
+                                      thread float* kv,
+                                      thread float* kt,
+                                      thread FlowABAScratch& abaScratch,
+                                      thread FlowTransportScratch& transportScratch) {
+    int js = T_AJS(art), je = T_AJS(art + 1), ds = T_ADS(art), n = T_ADC(art);
+    int cs = T_JQS(js), nc = T_JQS(je) - cs;
+    for (int c = 0; c < nc; c++) {
+        qStage[cs + c] = raw[c];
+        kq[slot * STEEL_FLOW_COORDS + c] = 0;
+    }
+    for (int j = js; j < je; j++) {
+        int type = T_JT(j), c = T_JQS(j), d = T_JQD(j);
+        if (type == JOINT_FIXED)
+            continue;
+        if (type == JOINT_REVOLUTE || type == JOINT_PRISMATIC) {
+            kq[slot * STEEL_FLOW_COORDS + c - cs] = vStage[d];
+            continue;
+        }
+        int qc = c + (type == JOINT_FREE ? 3 : 0), vd = d + (type == JOINT_FREE ? 3 : 0);
+        float4 rotation = float4(raw[qc - cs], raw[qc - cs + 1], raw[qc - cs + 2], raw[qc - cs + 3]);
+        float3 w = float3(vStage[vd], vStage[vd + 1], vStage[vd + 2]);
+        float4 derivative = 0.5f * qmul(float4(w, 0), rotation);
+        float4 normalized = normalize(rotation);
+        for (int k = 0; k < 4; k++) {
+            kq[slot * STEEL_FLOW_COORDS + qc - cs + k] = derivative[k];
+            qStage[qc + k] = normalized[k];
+        }
+        if (type == JOINT_FREE) {
+            float3 arm = xpoint(xinv(xc[j]), com[T_JC(j)].xyz);
+            float3 v = float3(vStage[d], vStage[d + 1], vStage[d + 2]) - cross(w, qrot(normalized, arm));
+            for (int k = 0; k < 3; k++)
+                kq[slot * STEEL_FLOW_COORDS + c - cs + k] = v[k];
+        }
+    }
+    steel_general_aba_evaluate(P, topo, dofParams, xp, xc, axes, mass, principal, com, qStage, vStage, acceleration,
+                               art, abaScratch, transporting, stageT, kt + slot * MAX_DOFS, transportScratch);
+    for (int d = 0; d < n; d++)
+        kv[slot * MAX_DOFS + d] = acceleration[ds + d];
+    if (transporting) {
+        // Space angular velocities use right-invariant fields:
+        // [u,v] = -u x v; scalar and COM translation fields commute.
+        for (int j = js; j < je; j++) {
+            int type = T_JT(j);
+            if (type != JOINT_BALL && type != JOINT_FREE)
+                continue;
+            int d = T_JQD(j) - ds + (type == JOINT_FREE ? 3 : 0);
+            float3 u = float3(vStage[ds + d], vStage[ds + d + 1], vStage[ds + d + 2]);
+            float3 v = float3(stageT[d], stageT[d + 1], stageT[d + 2]);
+            float3 bracket = 0.5f * cross(u, v);
+            for (int k = 0; k < 3; k++)
+                kt[slot * MAX_DOFS + d + k] += bracket[k];
+        }
+    }
+}
+
 kernel void steel_adaptive_flow(constant Params& P [[buffer(0)]],
                                 const device int* topo [[buffer(1)]],
                                 const device float* dofParams [[buffer(2)]],
@@ -156,56 +229,8 @@ kernel void steel_adaptive_flow(constant Params& P [[buffer(0)]],
         stageT[d] = currentT[d];
         vStage[ds + d] = currentV[d];
     }
-    auto evaluate = [&](int slot) {
-        for (int c = 0; c < nc; c++) {
-            qStage[cs + c] = raw[c];
-            kq[slot * STEEL_FLOW_COORDS + c] = 0;
-        }
-        for (int j = js; j < je; j++) {
-            int type = T_JT(j), c = T_JQS(j), d = T_JQD(j);
-            if (type == JOINT_FIXED)
-                continue;
-            if (type == JOINT_REVOLUTE || type == JOINT_PRISMATIC) {
-                kq[slot * STEEL_FLOW_COORDS + c - cs] = vStage[d];
-                continue;
-            }
-            int qc = c + (type == JOINT_FREE ? 3 : 0), vd = d + (type == JOINT_FREE ? 3 : 0);
-            float4 rotation = float4(raw[qc - cs], raw[qc - cs + 1], raw[qc - cs + 2], raw[qc - cs + 3]);
-            float3 w = float3(vStage[vd], vStage[vd + 1], vStage[vd + 2]);
-            float4 derivative = 0.5f * qmul(float4(w, 0), rotation);
-            float4 normalized = normalize(rotation);
-            for (int k = 0; k < 4; k++) {
-                kq[slot * STEEL_FLOW_COORDS + qc - cs + k] = derivative[k];
-                qStage[qc + k] = normalized[k];
-            }
-            if (type == JOINT_FREE) {
-                float3 arm = xpoint(xinv(xc[j]), com[T_JC(j)].xyz);
-                float3 v = float3(vStage[d], vStage[d + 1], vStage[d + 2]) - cross(w, qrot(normalized, arm));
-                for (int k = 0; k < 3; k++)
-                    kq[slot * STEEL_FLOW_COORDS + c - cs + k] = v[k];
-            }
-        }
-        steel_general_aba_evaluate(P, topo, dofParams, xp, xc, axes, mass, principal, com, qStage, vStage, acceleration,
-                                   art, abaScratch, transporting, stageT, kt + slot * MAX_DOFS, transportScratch);
-        for (int d = 0; d < n; d++)
-            kv[slot * MAX_DOFS + d] = acceleration[ds + d];
-        if (transporting) {
-            // Space angular velocities use right-invariant fields:
-            // [u,v] = -u x v; scalar and COM translation fields commute.
-            for (int j = js; j < je; j++) {
-                int type = T_JT(j);
-                if (type != JOINT_BALL && type != JOINT_FREE)
-                    continue;
-                int d = T_JQD(j) - ds + (type == JOINT_FREE ? 3 : 0);
-                float3 u = float3(vStage[ds + d], vStage[ds + d + 1], vStage[ds + d + 2]);
-                float3 v = float3(stageT[d], stageT[d + 1], stageT[d + 2]);
-                float3 bracket = 0.5f * cross(u, v);
-                for (int k = 0; k < 3; k++)
-                    kt[slot * MAX_DOFS + d + k] += bracket[k];
-            }
-        }
-    };
-    evaluate(0);
+    steel_evaluate_flow_stage(P, topo, dofParams, xp, xc, axes, mass, principal, com, qStage, vStage, acceleration, art,
+                              0, transporting, raw, stageT, kq, kv, kt, abaScratch, transportScratch);
     if (predicting) {
         float defect = 0;
         for (int d = 0; d < n; d++)
@@ -220,7 +245,9 @@ kernel void steel_adaptive_flow(constant Params& P [[buffer(0)]],
                 raw[c] = currentQ[c] + sample * kq[c];
             for (int d = 0; d < n; d++)
                 vStage[ds + d] = currentV[d] + sample * kv[d];
-            evaluate(1);
+            steel_evaluate_flow_stage(P, topo, dofParams, xp, xc, axes, mass, principal, com, qStage, vStage,
+                                      acceleration, art, 1, transporting, raw, stageT, kq, kv, kt, abaScratch,
+                                      transportScratch);
         }
         for (int d = 0; d < n; d++)
             vStage[ds + d] = 0.5f * P.dt * kv[(local ? 0 : MAX_DOFS) + d];
@@ -254,7 +281,8 @@ kernel void steel_adaptive_flow(constant Params& P [[buffer(0)]],
             if (transporting)
                 stageT[d] = currentT[d] + P.dt * kt[d];
         }
-        evaluate(1);
+        steel_evaluate_flow_stage(P, topo, dofParams, xp, xc, axes, mass, principal, com, qStage, vStage, acceleration,
+                                  art, 1, transporting, raw, stageT, kq, kv, kt, abaScratch, transportScratch);
         work += evaluationCost;
         reusePredictor = true;
         float budget = tolerance * min(1.0f, P.dt / 0.003f), error = 0;
@@ -315,7 +343,9 @@ kernel void steel_adaptive_flow(constant Params& P [[buffer(0)]],
                     stageT[d] = currentT[d] + h * transported;
                 }
             }
-            evaluate(stage);
+            steel_evaluate_flow_stage(P, topo, dofParams, xp, xc, axes, mass, principal, com, qStage, vStage,
+                                      acceleration, art, stage, transporting, raw, stageT, kq, kv, kt, abaScratch,
+                                      transportScratch);
             work += evaluationCost;
         }
         reusePredictor = false;
@@ -379,7 +409,9 @@ kernel void steel_adaptive_flow(constant Params& P [[buffer(0)]],
             // still rejects it if the force/contact update makes it too large.
             suggested[art] = remaining <= P.dt * 1e-7f ? max(proposed, h) : h;
             if (remaining > P.dt * 1e-7f) {
-                evaluate(0);
+                steel_evaluate_flow_stage(P, topo, dofParams, xp, xc, axes, mass, principal, com, qStage, vStage,
+                                          acceleration, art, 0, transporting, raw, stageT, kq, kv, kt, abaScratch,
+                                          transportScratch);
                 work += evaluationCost;
             }
         } else {
@@ -471,6 +503,27 @@ kernel void steel_update_curvature_targets(constant Params& P [[buffer(0)]],
         rows[3 * P.worldCount + world] = error > budget ? 1 : 0;
 }
 
+// Drive rows are a stable prefix and are frozen during terminal solving.
+// Evaluate contact acceptance relative to that already-applied motor kick.
+inline float steel_drive_response(int coordinate,
+                                  uint world,
+                                  int prefix,
+                                  const device int* type,
+                                  const device int* meta,
+                                  const device float* Y,
+                                  const device float* lambda) {
+    float result = 0;
+    for (int r = 0; r < prefix; r++) {
+        int i = int(world) * MAX_ROWS + r;
+        if (type[i] != ROW_DRIVE)
+            continue;
+        int d = coordinate - meta[i * 8];
+        if (d >= 0 && d < meta[i * 8 + 1])
+            result += Y[i * ROW_STRIDE + d] * lambda[i];
+    }
+    return result;
+}
+
 // Compare the saved impulse with the current solve's baseline: zero during
 // position solving, the frozen motor kick during terminal solving. Rejecting
 // stale history separates terminal relaxation from positional recovery.
@@ -502,20 +555,6 @@ kernel void steel_accept_warm_start(constant Params& P [[buffer(0)]],
                 break;
             prefix++;
         }
-    // Drive rows are a stable prefix and are frozen during terminal solving.
-    // Evaluate contact acceptance relative to that already-applied motor kick.
-    auto driveResponse = [&](int coordinate) {
-        float result = 0;
-        for (int r = 0; r < prefix; r++) {
-            int i = int(world) * MAX_ROWS + r;
-            if (type[i] != ROW_DRIVE)
-                continue;
-            int d = coordinate - meta[i * 8];
-            if (d >= 0 && d < meta[i * 8 + 1])
-                result += Y[i * ROW_STRIDE + d] * lambda[i];
-        }
-        return result;
-    };
     float objective = 0;
     for (int r = int(lane); r < rows[world]; r += 32) {
         int i = int(world) * MAX_ROWS + r;
@@ -526,7 +565,8 @@ kernel void steel_accept_warm_start(constant Params& P [[buffer(0)]],
             float crossTerm = 0;
             for (int d = 0; d < meta[i * 8 + 1]; d++) {
                 int k = meta[i * 8] + d;
-                crossTerm += 0.5f * J[i * ROW_STRIDE + d] * (velocity[k] - force[k] - driveResponse(k));
+                crossTerm += 0.5f * J[i * ROW_STRIDE + d]
+                             * (velocity[k] - force[k] - steel_drive_response(k, world, prefix, type, meta, Y, lambda));
             }
             objective += lambda[i] * crossTerm;
             continue;
@@ -554,7 +594,8 @@ kernel void steel_accept_warm_start(constant Params& P [[buffer(0)]],
     }
     int width = int(P.dofCount / P.worldCount), base = int(world) * width;
     for (int d = int(lane); d < width; d += 32)
-        velocity[base + d] = force[base + d] + (terminal ? driveResponse(base + d) : 0);
+        velocity[base + d] =
+            force[base + d] + (terminal ? steel_drive_response(base + d, world, prefix, type, meta, Y, lambda) : 0);
 }
 
 // Every world with contact rows is checked once. Later checks and sweeps

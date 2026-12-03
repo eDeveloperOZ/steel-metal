@@ -94,6 +94,8 @@ final class SteelLinkedFlow {
             source += try SteelShaderResources.source(name) + "\n"
         }
         let options = MTLCompileOptions()
+        // Compile against the shader language supported by macOS 14 and iOS 17, including on newer SDKs.
+        options.languageVersion = .version3_1
         options.preprocessorMacros = [
             "STEEL_LINKED_FLOW_LIBRARY": 1, "STEEL_LINKED_DOFS": width,
             "STEEL_BLOCK_DOFS": gpu.rowBlockDofs, "STEEL_MAX_ROWS": gpu.maxRows,
