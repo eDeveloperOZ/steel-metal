@@ -13,7 +13,7 @@ final class MJCFImporterTests: XCTestCase {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let tip = #"<body name="fingertip"><geom type="sphere" size=".01"/></body>"#
+        let tip = #"<mujoco><body name="fingertip"><geom type="sphere" size=".01"/></body></mujoco>"#
         try Data(tip.utf8).write(to: directory.appendingPathComponent("tip.xml"))
 
         var chain = #"<include file="tip.xml"/>"#
