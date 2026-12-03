@@ -1,6 +1,6 @@
 # steel-metal
 
-A Metal port of Newton’s Steel rigid-body solver for Apple silicon. Simulate batches of articulated robots and rigid bodies from Swift, C or Python. [Steel in Newton](https://github.com/skild-ai/newton/tree/main/newton/_src/solvers/steel) · [Newton feature parity](Documentation/NewtonFeatureParity.md)
+A Metal port of Newton’s Steel rigid-body solver for Apple silicon. Simulate batches of articulated robots and rigid bodies from Swift, C or Python. [Steel in Newton](https://github.com/skild-ai/newton/tree/main/newton/_src/solvers/steel) · [Newton feature parity](Documentation/NewtonFeatureParity.md) · [steel-webgpu examples](https://github.com/skild-ai/steel-webgpu/tree/main/assets/scenes)
 
 ## Requirements
 
@@ -27,7 +27,34 @@ with sm.Sim(sm.pendulum_chain(3), worlds=32, dt=1 / 240) as sim:
     print(sim.joint_q.numpy()[0])
 ```
 
-To simulate a robot, replace the pendulum with `sm.load("robot.urdf", fixed_base=True)`. MJCF, USDA and exported Newton scene folders also load through `sm.load`. [Asset import](Documentation/Assets.md)
+To simulate a robot, replace the pendulum with `sm.load("robot.urdf", fixed_base=True)`. MJCF, USDA and exported Newton / `steel-webgpu` scene folders also load through `sm.load`. [Asset import](Documentation/Assets.md)
+
+## Examples (`steel-webgpu` scenes)
+
+`steel-metal` reads the same `scene.json` / `scene.bin` scene folders used by [steel-webgpu](https://github.com/skild-ai/steel-webgpu), so you can run all of its example scenes (Jenga, dominoes, ragdoll, brick pour, etc.) directly on Metal.
+
+Clone `steel-webgpu` alongside this repo and open the interactive gallery in the viewer:
+
+```sh
+git clone https://github.com/skild-ai/steel-webgpu ../steel-webgpu
+swift run -c release --package-path Viewer steel-viewer gallery ../steel-webgpu/assets/scenes
+```
+
+Or launch a single scene (add `--mode colored` for the colored solver):
+
+```sh
+swift run -c release --package-path Viewer steel-viewer scene ../steel-webgpu/assets/scenes/jenga --mode colored
+```
+
+The same folders also load in Python:
+
+```python
+import steel_metal as sm
+
+model = sm.load("../steel-webgpu/assets/scenes/jenga")
+with sm.Sim(model, worlds=16) as sim:
+    sim.step(60)
+```
 
 ## Interfaces
 
