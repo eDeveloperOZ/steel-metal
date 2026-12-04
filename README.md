@@ -4,7 +4,7 @@ A Metal port of Newton’s Steel rigid-body solver for Apple silicon. Simulate b
 
 ## Open the scene editor
 
-On an Apple silicon Mac, open the cloned repository in Finder and double-click **New Scene.command**. Terminal builds the viewer on first launch, then an empty checkerboard opens. Choose **Add Object → Table**, **Add Robot → Two-link arm**, and **Add Object → Cube**. Press **Play** to run the scene. The arm comes with the editor. [Editor controls and command-line launch](Documentation/Viewer.md#scene-editor)
+On an Apple silicon Mac, double-click **New Scene.command** in the cloned repository. The first launch builds the viewer and opens an empty checkerboard floor. Choose **Add Object → Table**, **Add Robot → SO-101**, then **Add Object → Cube**. The first time you choose SO-101, the editor downloads its model and meshes (15.4 MiB). Select an item to place or rotate it, press **Play** to simulate, or use **Save As…** to keep an editable copy. [Editor controls and command-line launch](Documentation/Viewer.md#scene-editor)
 
 ## Requirements
 

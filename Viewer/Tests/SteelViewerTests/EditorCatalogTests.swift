@@ -13,10 +13,36 @@ final class EditorCatalogTests: XCTestCase {
         XCTAssertEqual(Set(catalog.robots.map(\.id)).count, catalog.robots.count)
         var options = MJCFImporter.Options()
         options.base = .fixed
-        for robot in catalog.robots {
+        XCTAssertEqual(catalog.robots.first?.id, EditorCatalog.so101.id)
+        for robot in catalog.robots where robot.url.isFileURL {
             let scene = try MJCFImporter(options: options).load(robot.url).scene
             XCTAssertFalse(scene.bodies.isEmpty, robot.name)
         }
+    }
+
+    func testSO101CacheRejectsChangedBytesAndWorksOfflineAfterDownload() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let hashes = ["assets/part.stl": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"]
+        let path = directory.appendingPathComponent("assets/part.stl")
+        do {
+            try await SO101Assets.prepare(directory: directory, hashes: hashes) { _ in Data("wrong".utf8) }
+            XCTFail("Expected a checksum error")
+        } catch {
+            XCTAssertFalse(FileManager.default.fileExists(atPath: path.path))
+        }
+        let valid = Data("abc".utf8)
+        try await SO101Assets.prepare(directory: directory, hashes: hashes) { source in
+            XCTAssertTrue(source.path.hasSuffix("/Simulation/SO101/assets/part.stl"))
+            return valid
+        }
+        try await SO101Assets.prepare(directory: directory, hashes: hashes) { _ in
+            XCTFail("A valid cached model should work offline")
+            throw URLError(.notConnectedToInternet)
+        }
+        try Data("bad".utf8).write(to: path)
+        try await SO101Assets.prepare(directory: directory, hashes: hashes) { _ in valid }
+        XCTAssertEqual(try Data(contentsOf: path), valid)
     }
 
     func testRememberingTheSameLocalModelKeepsOneMenuEntry() throws {

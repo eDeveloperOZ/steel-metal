@@ -22,6 +22,8 @@ struct EditorView: View {
     @ObservedObject var editor: SceneEditor
     @ViewState var catalog: EditorCatalog
     @ViewState private var confirmsNewScene = false
+    @ViewState private var operation: String?
+    @ViewState private var operationTask: Task<Void, Never>?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,10 +31,15 @@ struct EditorView: View {
                 Button("New Scene") { confirmsNewScene = true }
                     .keyboardShortcut("n", modifiers: .command)
                     .disabled(editor.scene.isEmpty)
+                Button("Open…") { openScene() }
+                    .keyboardShortcut("o", modifiers: .command)
+                Button("Save As…") { saveScene() }
+                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                    .disabled(editor.scene.isEmpty)
                 if editor.preview == nil {
                     Menu("Add Robot") {
                         ForEach(catalog.robots) { robot in
-                            Button(robot.name) { attempt { try editor.addRobot(robot.url, name: robot.name) } }
+                            Button(robot.name) { loadRobot(robot) }
                         }
                         Divider()
                         Button("Import MJCF…") { importRobot() }
@@ -60,17 +67,23 @@ struct EditorView: View {
             } else {
                 HStack(spacing: 0) {
                     if !editor.scene.isEmpty {
-                        List(selection: Binding(get: { editor.selectedID }, set: { editor.select($0) })) {
-                            Section("Scene") {
-                                ForEach(editor.scene.entities) { item in
-                                    Text(item.name).tag(item.id)
+                        VStack(alignment: .leading, spacing: 0) {
+                            List(selection: Binding(get: { editor.selectedID }, set: { editor.select($0) })) {
+                                Section("Scene") {
+                                    ForEach(editor.scene.entities) { item in
+                                        Text(item.name).tag(item.id)
+                                    }
                                 }
                             }
+                            .accessibilityLabel("Scene items")
+                            .listStyle(.sidebar)
+                            .onDeleteCommand(perform: deleteSelection)
+                            if let id = editor.selectedID, editor.scene.entity(id)?.kind != .table {
+                                Divider()
+                                SelectionInspector(editor: editor).padding(10)
+                            }
                         }
-                        .accessibilityLabel("Scene items")
-                        .listStyle(.sidebar)
-                        .frame(width: 170)
-                        .onDeleteCommand(perform: deleteSelection)
+                        .frame(width: 248)
                         Divider()
                     }
                     ViewerCanvas(stage: editor.stage, onDelete: editor.selectedID == nil ? nil : deleteSelection) {
@@ -78,15 +91,31 @@ struct EditorView: View {
                     }
                     .overlay(alignment: .bottom) {
                         if let name = editor.selectedName {
-                            Text("\(name) selected. Click a surface to place, or click it again to deselect.")
-                                .padding(8).background(.regularMaterial, in: Capsule()).padding(10)
-                                .allowsHitTesting(false)
+                            Text(
+                                editor.placementMessage
+                                    ?? (editor.placeOnFloor
+                                        ? "Click the floor location for \(name)."
+                                        : "\(name) selected. Click a surface to place, or click it again to deselect.")
+                            )
+                            .padding(8).background(.regularMaterial, in: Capsule()).padding(10)
+                            .allowsHitTesting(false)
                         }
                     }
                 }
             }
         }
-        .frame(minWidth: 680, minHeight: 460)
+        .frame(minWidth: 790, minHeight: 480)
+        .disabled(operation != nil)
+        .overlay {
+            if let operation {
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text(operation)
+                }
+                .padding().background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+            }
+        }
+        .onDisappear { operationTask?.cancel() }
         .confirmationDialog(
             "Discard this scene and start a new one?", isPresented: $confirmsNewScene, titleVisibility: .visible
         ) {
@@ -115,10 +144,63 @@ struct EditorView: View {
         panel.title = "Import a fixed-base MJCF robot"
         panel.allowedContentTypes = [.xml]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        attempt {
-            let robot = EditorCatalog.Robot(file: url)
-            try editor.addRobot(url, name: robot.name)
+        loadRobot(EditorCatalog.Robot(file: url))
+    }
+
+    private func loadRobot(_ robot: EditorCatalog.Robot) {
+        perform("Loading \(robot.name)…") {
+            let url = try await robot.resolvedURL()
+            let asset = try await Task.detached(priority: .userInitiated) { try SceneEditor.importRobot(at: url) }.value
+            try Task.checkCancellation()
+            try editor.addRobot(
+                asset, name: robot.name, catalogSource: robot.id == EditorCatalog.so101.id ? robot.id : nil)
             catalog.remember(robot)
+        }
+    }
+
+    private func saveScene() {
+        let panel = NSSavePanel()
+        panel.title = "Save the authored scene to a new folder"
+        panel.nameFieldLabel = "Scene folder:"
+        panel.nameFieldStringValue = "Untitled Scene"
+        panel.canCreateDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        let authored = editor.scene
+        perform("Saving scene…") {
+            try await Task.detached(priority: .userInitiated) { try authored.save(to: url) }.value
+        }
+    }
+
+    private func openScene() {
+        let panel = NSOpenPanel()
+        panel.title = "Open a saved editor scene folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if !editor.scene.isEmpty {
+            let alert = NSAlert()
+            alert.messageText = "Replace the current scene?"
+            alert.informativeText = "Opening another scene will discard unsaved changes."
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Open Scene")
+            guard alert.runModal() == .alertSecondButtonReturn else { return }
+        }
+        perform("Opening scene…") {
+            let loaded = try await Task.detached(priority: .userInitiated) { try EditorScene.load(from: url) }.value
+            try Task.checkCancellation()
+            try editor.openScene(loaded)
+        }
+    }
+
+    private func perform(_ message: String, action: @escaping @MainActor () async throws -> Void) {
+        guard operation == nil else { return }
+        operation = message
+        operationTask = Task { @MainActor in
+            defer {
+                operation = nil
+                operationTask = nil
+            }
+            do { try await action() } catch is CancellationError {} catch { editor.error = String(describing: error) }
         }
     }
 }

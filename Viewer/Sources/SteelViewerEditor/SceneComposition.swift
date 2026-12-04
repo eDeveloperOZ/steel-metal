@@ -30,22 +30,47 @@ extension SceneDescription {
     }
 
     /// Compose single-world assets. The shared editor floor is always shape zero.
-    mutating func appendInstance(_ asset: Self, at offset: SIMD3<Double>) {
+    mutating func appendInstance(_ asset: Self, placement: ScenePose, fixedBase: Bool?) {
+        let base = asset.joints.first { $0.parent == nil && !$0.isLoopClosure }?.child
         let bodyStart = bodies.count, jointStart = joints.count
         let articulationStart = (joints.compactMap(\.sourceArticulation).max() ?? -1) + 1
         for var body in asset.bodies {
-            body.passthrough?.pose.position += offset
+            if let pose = body.passthrough?.pose { body.passthrough?.pose = placement * pose }
             bodies.append(body)
         }
         for var joint in asset.joints {
             if let parent = joint.parent {
                 joint.parent = parent + bodyStart
-            } else if joint.kind == .free && !joint.isLoopClosure {
-                var q = joint.position ?? joint.kind.neutralCoordinates
-                for axis in 0..<3 { q[axis] += offset[axis] }
-                joint.position = q
+            } else if !joint.isLoopClosure && (joint.kind == .free || joint.kind == .fixed) {
+                let local: ScenePose
+                if joint.kind == .free {
+                    let q = joint.position ?? joint.kind.neutralCoordinates
+                    local = ScenePose(
+                        position: SIMD3(q[0], q[1], q[2]),
+                        rotation: simd_quatd(ix: q[3], iy: q[4], iz: q[5], r: q[6]))
+                } else {
+                    local = joint.parentFrame * joint.childFrame.inverse
+                }
+                let world = placement * local
+                let fixed = (joint.child == base ? fixedBase : nil) ?? (joint.kind == .fixed)
+                if fixed && joint.kind == .fixed {
+                    joint.parentFrame = placement * joint.parentFrame
+                } else {
+                    let root: Joint =
+                        fixed
+                        ? .fixed(joint.name, parent: nil, child: joint.child, parentFrame: world)
+                        : .free(joint.name, child: joint.child, pose: world)
+                    if joint.kind != root.kind {
+                        joint.dofs = root.dofs
+                        joint.velocity = nil
+                    }
+                    joint.kind = root.kind
+                    joint.parentFrame = root.parentFrame
+                    joint.childFrame = root.childFrame
+                    joint.position = root.position
+                }
             } else {
-                joint.parentFrame.position += offset
+                joint.parentFrame = placement * joint.parentFrame
             }
             joint.child += bodyStart
             joint.mimic?.leader += jointStart
@@ -64,7 +89,7 @@ extension SceneDescription {
                 shapeMap.append(0)
                 continue
             }
-            if let body = shape.body { shape.body = body + bodyStart } else { shape.pose.position += offset }
+            if let body = shape.body { shape.body = body + bodyStart } else { shape.pose = placement * shape.pose }
             shapeMap.append(shapes.count)
             shapes.append(shape)
         }
@@ -73,7 +98,7 @@ extension SceneDescription {
             if a != b { excludedShapePairs.append(.init(a, b)) }
         }
         for var visual in asset.visuals {
-            if let body = visual.body { visual.body = body + bodyStart } else { visual.pose.position += offset }
+            if let body = visual.body { visual.body = body + bodyStart } else { visual.pose = placement * visual.pose }
             visuals.append(visual)
         }
         for var actuator in asset.actuators {

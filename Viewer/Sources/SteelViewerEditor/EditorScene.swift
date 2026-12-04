@@ -12,6 +12,8 @@ struct EditorScene {
     private(set) var entities: [SceneEntity] = []
     private var nameCounts: [String: Int] = [:]
 
+    init(entities: [SceneEntity] = []) { self.entities = entities }
+
     private mutating func nextName(_ base: String) -> String {
         var count = nameCounts[base, default: 0] + 1
         var candidate = count == 1 ? base : "\(base) \(count)"
@@ -46,7 +48,7 @@ struct EditorScene {
                 return overlapsTable($0, at: point, margin: SIMD2(Self.halfWidth, Self.halfDepth))
             }
             let size = $0.halfFootprint
-            return (size.x > Self.halfWidth || size.y > Self.halfDepth)
+            return ($0.position.z > 0 || size.x > Self.halfWidth || size.y > Self.halfDepth)
                 && abs($0.position.x - point.x) <= size.x + Self.halfWidth
                 && abs($0.position.y - point.y) <= size.y + Self.halfDepth
         }) {
@@ -71,14 +73,25 @@ struct EditorScene {
 
     @discardableResult
     mutating func addCube() -> UUID {
-        add(
-            .object, name: "Cube", model: .editorCube, start: SIMD3(0.15, -0.10, 0), spacing: 0.06,
+        let half = SIMD3<Double>(repeating: Self.cubeHalf)
+        let id = add(
+            .object, name: "Cube", model: .editorBox(half: half), start: SIMD3(0.15, -0.10, 0), spacing: 0.06,
             halfFootprint: SIMD2(repeating: Self.cubeHalf))
+        entities[entities.count - 1].boxSize = 2 * half
+        entities[entities.count - 1].fixedBase = false
+        return id
     }
 
     @discardableResult
-    mutating func addRobot(_ scene: SceneDescription, name: String? = nil) -> UUID {
-        add(.robot, name: name ?? scene.name, model: scene, start: .zero, spacing: 0.26)
+    mutating func addRobot(_ scene: SceneDescription, name: String? = nil, catalogSource: URL? = nil) -> UUID {
+        let id = add(.robot, name: name ?? scene.name, model: scene, start: .zero, spacing: 0.26)
+        entities[entities.count - 1].catalogSource = catalogSource
+        if let root = scene.joints.first(where: { $0.parent == nil && !$0.isLoopClosure }),
+            root.kind == .fixed || root.kind == .free
+        {
+            entities[entities.count - 1].fixedBase = root.kind == .fixed
+        }
+        return id
     }
 
     /// Add another asset using its local origin as the placement point and its XY support footprint.
@@ -139,7 +152,7 @@ struct EditorScene {
             guard abs(surface.z) < 1e-5 else { return false }
             guard
                 !entities.contains(where: {
-                    $0.kind == .table && $0.id != id && overlapsTable($0, at: surface, margin: margin)
+                    $0.kind == .table && $0.id != id && obstructs($0, item: item, at: surface)
                 })
             else { return false }
             if item.kind == .table {
@@ -148,9 +161,7 @@ struct EditorScene {
                 guard
                     !entities.contains(where: {
                         $0.kind != .table && $0.support == nil
-                            && overlapsTable(
-                                destination, at: $0.position,
-                                margin: $0.halfFootprint)
+                            && obstructs(destination, item: $0, at: $0.position)
                     })
                 else { return false }
             }
@@ -160,6 +171,51 @@ struct EditorScene {
         entities[index].position = point
         entities[index].support = support
         for child in entities.indices where entities[child].support == id { entities[child].position += shift }
+        return true
+    }
+
+    private func obstructs(_ table: SceneEntity, item: SceneEntity, at point: SIMD3<Double>) -> Bool {
+        guard overlapsTable(table, at: point, margin: item.halfFootprint) else { return false }
+        guard let half = item.boxHalfBounds else { return true }
+        let local = point - table.position
+        if local.z >= Self.tableHeight - 1e-9 { return false }
+        if local.z + 2 * half.z > Self.tableHeight - SceneDescription.topThickness { return true }
+        return SceneDescription.legCenters.contains {
+            abs(local.x - $0.x) < half.x + SceneDescription.legHalfWidth
+                && abs(local.y - $0.y) < half.y + SceneDescription.legHalfWidth
+        }
+    }
+
+    mutating func configure(
+        _ id: UUID, position: SIMD3<Double>, rotation: SIMD3<Double>, fixed: Bool?,
+        size: SIMD3<Double>?
+    ) -> Bool {
+        guard let index = entities.firstIndex(where: { $0.id == id }), entities[index].kind != .table,
+            [position, rotation].allSatisfy({ $0.x.isFinite && $0.y.isFinite && $0.z.isFinite }),
+            position.z >= 0
+        else { return false }
+        var item = entities[index]
+        if let size {
+            guard item.boxSize != nil, size.x.isFinite, size.y.isFinite, size.z.isFinite,
+                size.x > 0, size.y > 0, size.z > 0
+            else { return false }
+            if size != item.boxSize { item.model = .editorBox(half: size / 2) }
+            item.boxSize = size
+        }
+        item.position = position
+        item.rotationDegrees = rotation
+        if item.fixedBase != nil { item.fixedBase = fixed }
+        if let bounds = item.boxHalfBounds {
+            item.halfFootprint = SIMD2(bounds.x, bounds.y)
+            guard !entities.contains(where: { $0.kind == .table && obstructs($0, item: item, at: position) })
+            else { return false }
+        }
+        item.support =
+            entities.first {
+                $0.kind == .table && abs(position.z - $0.position.z - Self.tableHeight) < 1e-8
+                    && overlapsTable($0, at: position, margin: -item.halfFootprint)
+            }?.id
+        entities[index] = item
         return true
     }
 
@@ -178,7 +234,9 @@ struct EditorScene {
         }
         let floor = entities.lazy.flatMap { $0.model.shapes }.first(where: { $0.isEditorFloor })
         scene.shapes = [floor ?? .ground()]
-        for entity in entities { scene.appendInstance(entity.model, at: entity.position) }
+        for entity in entities {
+            scene.appendInstance(entity.model, placement: entity.placement, fixedBase: entity.fixedBase)
+        }
         return scene
     }
 }

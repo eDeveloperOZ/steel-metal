@@ -15,6 +15,8 @@ final class SceneEditor: ObservableObject {
     @Published private(set) var selectedID: UUID?
     var selectedName: String? { selectedID.flatMap { scene.entity($0)?.name } }
     @Published private(set) var preview: PlayerModel?
+    @Published var placeOnFloor = false
+    @Published private(set) var placementMessage: String?
     @Published var error: String?
 
     private var editPlayer: SessionPlayer?
@@ -32,6 +34,8 @@ final class SceneEditor: ObservableObject {
 
     func select(_ id: UUID?) {
         guard preview == nil else { return }
+        placeOnFloor = false
+        placementMessage = nil
         selectedID = id.flatMap { scene.entity($0)?.id }
     }
 
@@ -51,16 +55,30 @@ final class SceneEditor: ObservableObject {
 
     func addRobot(_ url: URL, name: String? = nil) throws {
         guard preview == nil else { return }
+        try addRobot(Self.importRobot(at: url), name: name ?? url.deletingPathExtension().lastPathComponent)
+    }
+
+    nonisolated static func importRobot(at url: URL) throws -> ImportedAsset {
         var options = MJCFImporter.Options()
         options.groundIfMissing = false
         options.base = .fixed
+        return try MJCFImporter(options: options).load(url)
+    }
+
+    func openScene(_ loaded: EditorScene) throws {
+        try replaceScene(loaded, frameContents: true)
+        preview = nil
+    }
+
+    func addRobot(_ imported: ImportedAsset, name: String, catalogSource: URL? = nil) throws {
+        guard preview == nil else { return }
         var changed = scene
-        let asset = try MJCFImporter(options: options).load(url).scene
+        let asset = imported.scene
         guard !asset.bodies.isEmpty || asset.shapes.contains(where: { $0.geometry != .plane }) || !asset.visuals.isEmpty
         else {
             throw ViewerError.rendering("This MJCF contains no objects to add.")
         }
-        _ = changed.addRobot(asset, name: name ?? url.deletingPathExtension().lastPathComponent)
+        _ = changed.addRobot(asset, name: name, catalogSource: catalogSource)
         try replaceScene(changed, frameContents: true)
     }
 
@@ -90,18 +108,19 @@ final class SceneEditor: ObservableObject {
         editPlayer = replacement
         poses = replacement.session.bodyPoses()
         scene = changed
+        placeOnFloor = false
         selectedID = nil
     }
 
-    /// Placement translates an instance and its supported objects without changing their articulation.
+    /// Move each affected body rigidly with its instance, preserving the authored articulation.
     /// Keep the edit renderer paused at those poses. Playback compiles the new authored scene.
     private func applyPlacement(_ changed: EditorScene, player: SessionPlayer) throws {
         var updated = poses
         let bodies = player.session.content.solverBodyOfDescriptionBody
         var bodyStart = 0
         for (before, after) in zip(scene.entities, changed.entities) {
-            let shift = SIMD3<Float>(after.position - before.position)
-            if shift != .zero {
+            if before.position != after.position || before.rotationDegrees != after.rotationDegrees {
+                let delta = (after.placement * before.placement.inverse).transform
                 // World-attached planes have no pose slot to update.
                 if after.model.shapes.contains(where: { $0.body == nil && !$0.isEditorFloor }) {
                     try replaceScene(changed)
@@ -109,7 +128,7 @@ final class SceneEditor: ObservableObject {
                 }
                 for body in bodyStart..<(bodyStart + after.model.bodies.count) {
                     let solverBody = bodies[body]
-                    if updated.indices.contains(solverBody) { updated[solverBody].position += shift }
+                    if updated.indices.contains(solverBody) { updated[solverBody] = delta * updated[solverBody] }
                 }
             }
             bodyStart += after.model.bodies.count
@@ -117,25 +136,50 @@ final class SceneEditor: ObservableObject {
         try player.renderScene.update(poses: updated)
         poses = updated
         scene = changed
+        placeOnFloor = false
         selectedID = nil
+    }
+
+    func configureSelection(position: SIMD3<Double>, rotation: SIMD3<Double>, fixed: Bool?, size: SIMD3<Double>?) throws
+    {
+        guard preview == nil, let selectedID else { return }
+        var changed = scene
+        guard changed.configure(selectedID, position: position, rotation: rotation, fixed: fixed, size: size)
+        else {
+            throw ViewerError.rendering(
+                "Check the dimensions and position. The box must clear the floor and table geometry.")
+        }
+        if let player = editPlayer, let before = scene.entity(selectedID),
+            before.fixedBase == fixed, before.boxSize == size
+        {
+            try applyPlacement(changed, player: player)
+        } else {
+            try replaceScene(changed)
+        }
+        self.selectedID = selectedID
     }
 
     func click(_ ray: PointerRay) throws {
         guard preview == nil, let editPlayer else { return }
         let render = editPlayer.renderScene
+        placementMessage = nil
         let hit = render.visuals.pick(
             origin: ray.origin, direction: ray.direction, poses: poses,
             offsets: render.worldOffsets, accepts: { _, _ in true })
+        let bodyMap = editPlayer.session.content.solverBodyOfDescriptionBody
+        let target = hit.flatMap { bodyMap.firstIndex(of: $0.body) }.flatMap { scene.entity(forBody: $0) }
 
         var changed = scene
-        if let hit {
-            let indices = editPlayer.session.content.solverBodyOfDescriptionBody
-            guard let body = indices.firstIndex(of: hit.body), let target = scene.entity(forBody: body) else { return }
-            if target.id == selectedID {
-                selectedID = nil
-            } else if target.kind == .table, let selectedID, scene.entity(selectedID)?.kind != .table {
+        if let target, target.id == selectedID {
+            select(nil)
+            return
+        }
+        if let hit, let target, !placeOnFloor {
+            if target.kind == .table, let selectedID, scene.entity(selectedID)?.kind != .table {
                 if changed.move(selectedID, to: SIMD3<Double>(hit.point), on: target.id) {
                     try applyPlacement(changed, player: editPlayer)
+                } else {
+                    placementMessage = "Click the top surface, or enable floor placement to reach underneath."
                 }
             } else {
                 select(target.id)
@@ -147,6 +191,8 @@ final class SceneEditor: ObservableObject {
             let point = origin + distance * ray.direction
             if changed.move(selectedID, to: SIMD3(Double(point.x), Double(point.y), 0), on: nil) {
                 try applyPlacement(changed, player: editPlayer)
+            } else {
+                placementMessage = "This spot is obstructed. Choose a clear area on the floor."
             }
         }
     }
