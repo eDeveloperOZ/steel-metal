@@ -10,7 +10,12 @@ struct SelectionInspector: View {
         if editor.preview == nil, let id = editor.selectedID, let entity = editor.scene.entity(id),
             entity.kind != .table
         {
-            TransformFields(editor: editor, entity: entity).id(id)
+            VStack(alignment: .leading, spacing: 8) {
+                TransformFields(editor: editor, entity: entity)
+                if let report = entity.importReport {
+                    ImportReportInspector(name: entity.name, report: report)
+                }
+            }.id(id)
         }
     }
 }
@@ -57,7 +62,7 @@ private struct TransformFields: View {
                         position: draft.position, rotation: draft.rotation,
                         fixed: entity.fixedBase == nil ? nil : draft.fixed,
                         size: entity.boxSize == nil ? nil : draft.size)
-                } catch { editor.error = String(describing: error) }
+                } catch { editor.error = error.localizedDescription }
             }
             Toggle("Place on floor through objects", isOn: $editor.placeOnFloor)
                 .help("Click the floor underneath the pointer, even when the tabletop hides it.")

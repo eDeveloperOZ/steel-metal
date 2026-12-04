@@ -78,7 +78,7 @@ final class SceneEditor: ObservableObject {
         else {
             throw ViewerError.rendering("This MJCF contains no objects to add.")
         }
-        _ = changed.addRobot(asset, name: name, catalogSource: catalogSource)
+        _ = changed.addRobot(asset, name: name, catalogSource: catalogSource, report: imported.report)
         try replaceScene(changed, frameContents: true)
     }
 
