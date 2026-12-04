@@ -41,36 +41,27 @@ extension SceneDescription {
         for var joint in asset.joints {
             if let parent = joint.parent {
                 joint.parent = parent + bodyStart
-            } else if !joint.isLoopClosure && (joint.kind == .free || joint.kind == .fixed) {
-                let local: ScenePose
-                if joint.kind == .free {
-                    let q = joint.position ?? joint.kind.neutralCoordinates
-                    local = ScenePose(
-                        position: SIMD3(q[0], q[1], q[2]),
-                        rotation: simd_quatd(ix: q[3], iy: q[4], iz: q[5], r: q[6]))
-                } else {
-                    local = joint.parentFrame * joint.childFrame.inverse
-                }
-                let world = placement * local
-                let fixed = (joint.child == base ? fixedBase : nil) ?? (joint.kind == .fixed)
-                if fixed && joint.kind == .fixed {
-                    joint.parentFrame = placement * joint.parentFrame
-                } else {
-                    let root: Joint =
-                        fixed
-                        ? .fixed(joint.name, parent: nil, child: joint.child, parentFrame: world)
-                        : .free(joint.name, child: joint.child, pose: world)
-                    if joint.kind != root.kind {
-                        joint.dofs = root.dofs
-                        joint.velocity = nil
-                    }
-                    joint.kind = root.kind
-                    joint.parentFrame = root.parentFrame
-                    joint.childFrame = root.childFrame
-                    joint.position = root.position
-                }
             } else {
                 joint.parentFrame = placement * joint.parentFrame
+                if joint.child == base, !joint.isLoopClosure, let fixedBase {
+                    if fixedBase && joint.kind == .free {
+                        // Weld the two attachment frames at the current joint coordinates.
+                        let q = joint.position ?? joint.kind.neutralCoordinates
+                        let motion = ScenePose(
+                            position: SIMD3(q[0], q[1], q[2]),
+                            rotation: simd_quatd(ix: q[3], iy: q[4], iz: q[5], r: q[6]))
+                        joint.parentFrame = joint.parentFrame * motion
+                        joint.kind = .fixed
+                        joint.dofs = []
+                        joint.position = nil
+                        joint.velocity = nil
+                    } else if !fixedBase && joint.kind == .fixed {
+                        joint.kind = .free
+                        joint.dofs = Joint.defaultDofs(.free)
+                        joint.position = joint.kind.neutralCoordinates
+                        joint.velocity = nil
+                    }
+                }
             }
             joint.child += bodyStart
             joint.mimic?.leader += jointStart
