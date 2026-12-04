@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import Darwin
 import Foundation
 import Scene
 import Solver
@@ -76,14 +77,29 @@ public enum SceneFolderWriter {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]
         let json = try encoder.encode(FolderDocument(document: document, visuals: visuals, camera: camera))
+        try publish(to: folder) { staging in
+            try geometry.data.write(to: staging.appendingPathComponent("scene.bin"))
+            try json.write(to: staging.appendingPathComponent("scene.json"))
+        }
+    }
+
+    static func publish(to folder: URL, populate: (URL) throws -> Void) throws {
         let fm = FileManager.default
+        guard !fm.fileExists(atPath: folder.path) else { throw CocoaError(.fileWriteFileExists) }
         let staging = folder.deletingLastPathComponent().appendingPathComponent(".steel-scene-" + UUID().uuidString)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
-        try geometry.data.write(to: staging.appendingPathComponent("scene.bin"))
-        try json.write(to: staging.appendingPathComponent("scene.json"))
-        _ = try SteelScene.load(from: staging)
-        try fm.moveItem(at: staging, to: folder)
+        try populate(staging)
+        let checked = try SteelScene.load(from: staging)
+        for index in checked.rendering.document.visuals.indices {
+            // External visual meshes are normally read lazily.
+            if case .file? = checked.rendering.document.visuals[index].mesh {
+                _ = try checked.rendering.mesh(ofVisual: index)
+            }
+        }
+        guard renamex_np(staging.path, folder.path, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
     }
 
     private static func jointArrays(_ scene: SceneDescription, compiled: CompiledScene) throws -> SceneJoints {

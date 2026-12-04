@@ -34,7 +34,26 @@ The initial writer supports a single serial world with boxes, planes, spheres, c
 It writes the clock, iteration count and joint drive/limit settings. Other solver tuning uses
 the scene-folder reader's defaults on reload. Texture references, UVs and baked playback belong to
 the source format and are currently absent from `SceneDescription`. Saving from that description
-preserves the mesh geometry and color only.
+preserves the mesh geometry and color only. The MJCF importer currently ignores texture assets.
+
+## Saving an existing Newton folder with its textures
+
+```swift
+try SceneFolderWriter.write(from: sourceFolder, to: destinationURL)
+```
+
+This overload copies `scene.bin` and the files referenced by `shapes[].mesh` and
+`visuals[].mesh`. It keeps mesh and texture bytes, UVs, baked playback, and additional JSON
+metadata. Copied asset references point inside the destination. Textures on inline meshes and on
+external meshes both resolve relative to the original scene folder.
+
+For an exporter that shares meshes or textures between sibling scenes, pass the common directory
+as `assetRoot`. By default, the allowed root is the source scene folder. Absolute paths and
+references resolving outside the selected root are rejected.
+
+```swift
+try SceneFolderWriter.write(from: sourceFolder, to: destinationURL, assetRoot: libraryFolder)
+```
 
 ## Mesh SDF grid
 
