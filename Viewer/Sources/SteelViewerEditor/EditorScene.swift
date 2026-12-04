@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import Assets
 import Foundation
 import Scene
 import simd
@@ -83,9 +84,12 @@ struct EditorScene {
     }
 
     @discardableResult
-    mutating func addRobot(_ scene: SceneDescription, name: String? = nil, catalogSource: URL? = nil) -> UUID {
+    mutating func addRobot(
+        _ scene: SceneDescription, name: String? = nil, catalogSource: URL? = nil, report: AssetImportReport? = nil
+    ) -> UUID {
         let id = add(.robot, name: name ?? scene.name, model: scene, start: .zero, spacing: 0.26)
         entities[entities.count - 1].catalogSource = catalogSource
+        entities[entities.count - 1].importReport = report
         if let root = scene.joints.first(where: { $0.parent == nil && !$0.isLoopClosure }),
             root.kind == .fixed || root.kind == .free
         {
