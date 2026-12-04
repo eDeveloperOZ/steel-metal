@@ -15,7 +15,10 @@ import simd
 /// Classify a solver error into a C status code.
 func steelClassify(_ error: Error) -> steel_status {
     switch error {
-    case RigidContactGPUProducer.ProducerError.contactPairCapacity, ColoredSolverError.capacity:
+    case RigidContactGPUProducer.ProducerError.pairCapacity,
+        RigidContactGPUProducer.ProducerError.contactPairCapacity,
+        RigidContactGPUProducer.ProducerError.worldPairCapacity,
+        ColoredSolverError.capacity:
         return steel_status(STEEL_ERROR_CAPACITY)
     case is ColoredSceneError:
         return steel_status(STEEL_ERROR_UNSUPPORTED)
