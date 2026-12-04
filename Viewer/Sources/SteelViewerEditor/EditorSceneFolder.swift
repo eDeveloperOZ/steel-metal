@@ -76,7 +76,7 @@ extension EditorScene {
         try FolderGeometryReferences(json: simulation).checkEmbedded()
         _ = try SteelScene.load(json: simulation, bin: binary, folder: root)
         let entities = try manifest.entities.map { entry -> SceneEntity in
-            let model: SceneDescription
+            var model: SceneDescription
             if entry.kind == .table {
                 model = .worktable
             } else if let size = entry.boxSize {
@@ -89,6 +89,8 @@ extension EditorScene {
                 try references.checkEmbedded()
                 let asset = try SteelScene.load(json: json, bin: binary, folder: root)
                 model = try NewtonSceneConversion.description(of: asset, lenient: true).description
+                // Older manifests have only the Newton folder's solver settings.
+                if let solver = entry.solver { model.solver = solver.value }
             }
             return SceneEntity(
                 id: entry.id, kind: entry.kind, name: entry.name, halfFootprint: entry.halfFootprint,
@@ -115,6 +117,7 @@ private struct EditorDocument: Codable {
         var fixedBase: Bool?
         var boxSize: SIMD3<Double>?
         var catalogSource: URL?
+        var solver: EditorSolverSettings?
 
         init(_ entity: SceneEntity) {
             id = entity.id
@@ -127,6 +130,9 @@ private struct EditorDocument: Codable {
             fixedBase = entity.fixedBase
             boxSize = entity.boxSize
             catalogSource = entity.catalogSource
+            if entity.kind != .table && entity.boxSize == nil {
+                solver = EditorSolverSettings(value: entity.model.solver)
+            }
         }
     }
 

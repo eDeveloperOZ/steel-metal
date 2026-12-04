@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import Scene
+import Solver
 import SteelViewer
 @testable import SteelViewerEditor
 import XCTest
@@ -67,8 +68,8 @@ final class EditorTransformTests: XCTestCase {
                 XCTAssertEqual(root.kind, .fixed)
             } else {
                 let q = try XCTUnwrap(root.position)
-                actual = ScenePose(
-                    position: SIMD3(q[0], q[1], q[2]), rotation: simd_quatd(ix: q[3], iy: q[4], iz: q[5], r: q[6]))
+                XCTAssertEqual(q, root.kind.neutralCoordinates)
+                actual = root.parentFrame * root.childFrame.inverse
                 XCTAssertEqual(root.kind, .free)
             }
             XCTAssertLessThan(simd_distance(actual.position, SIMD3(1.9, 4, 4)), 1e-9)
@@ -76,6 +77,59 @@ final class EditorTransformTests: XCTestCase {
             XCTAssertEqual(scene.description.joints[1].parentFrame, arm.joints[1].parentFrame)
             XCTAssertEqual(scene.description.joints[2].kind, .fixed)
             XCTAssertEqual(scene.entity(other)?.rotationDegrees, .zero)
+        }
+    }
+
+    func testPlacedFreeRootKeepsJointCoordinatesAndWeldsAtCurrentPose() throws {
+        let placement = ScenePose(position: SIMD3(2, 3, 4), rotation: simd_quatd(angle: .pi / 3, axis: SIMD3(0, 0, 1)))
+        let motion = ScenePose(position: SIMD3(1, -2, 3), rotation: simd_quatd(angle: .pi / 4, axis: SIMD3(0, 1, 0)))
+        var joint = SceneDescription.Joint.free("Base", child: 0, pose: motion)
+        joint.parentFrame = ScenePose(
+            position: SIMD3(0, 1, 0), rotation: simd_quatd(angle: .pi / 6, axis: SIMD3(1, 0, 0)))
+        joint.childFrame = ScenePose(
+            position: SIMD3(0, 0, 0.5), rotation: simd_quatd(angle: .pi / 5, axis: SIMD3(0, 0, 1)))
+        joint.velocity = [1, 2, 3, 4, 5, 6]
+        var asset = SceneDescription(name: "Floating")
+        asset.bodies = [.box(name: "Link", mass: 1, halfExtents: .one)]
+        asset.joints = [joint]
+
+        func initialBody(_ description: SceneDescription) throws -> SceneBodyState {
+            let compiled = try SceneCompiler.compile(description)
+            let solver = SteelCPUSolver(model: compiled.model)
+            return try XCTUnwrap(compiled.bodyStates(solver.worldBodyStates(compiled.initialState)).first)
+        }
+        let source = try initialBody(asset)
+        let expectedPose = placement * joint.parentFrame * motion * joint.childFrame.inverse
+        for fixed in [nil, false, true] as [Bool?] {
+            var scene = SceneDescription(name: "Placed")
+            scene.appendInstance(asset, placement: placement, fixedBase: fixed)
+            let root = try XCTUnwrap(scene.joints.first)
+            XCTAssertEqual(root.childFrame, joint.childFrame)
+            if fixed == true {
+                XCTAssertEqual(root.kind, .fixed)
+                XCTAssertEqual(root.parentFrame, placement * joint.parentFrame * motion)
+                XCTAssertNil(root.position)
+                XCTAssertNil(root.velocity)
+                XCTAssertTrue(root.dofs.isEmpty)
+            } else {
+                XCTAssertEqual(root.kind, .free)
+                XCTAssertEqual(root.parentFrame, placement * joint.parentFrame)
+                XCTAssertEqual(root.position, joint.position)
+                XCTAssertEqual(root.velocity, joint.velocity)
+                XCTAssertEqual(root.dofs, joint.dofs)
+            }
+            let body = try initialBody(scene)
+            XCTAssertLessThan(simd_distance(SIMD3<Double>(body.position), expectedPose.position), 1e-5)
+            for axis in [SIMD3<Float>(1, 0, 0), SIMD3<Float>(0, 1, 0)] {
+                XCTAssertLessThan(
+                    simd_distance(
+                        SIMD3<Double>(body.rotation.act(axis)), expectedPose.rotation.act(SIMD3<Double>(axis))),
+                    1e-5)
+            }
+            let linear = fixed == true ? .zero : placement.rotation.act(SIMD3<Double>(source.linearVelocity))
+            let angular = fixed == true ? .zero : placement.rotation.act(SIMD3<Double>(source.angularVelocity))
+            XCTAssertLessThan(simd_distance(SIMD3<Double>(body.linearVelocity), linear), 1e-5)
+            XCTAssertLessThan(simd_distance(SIMD3<Double>(body.angularVelocity), angular), 1e-5)
         }
     }
 
