@@ -62,7 +62,7 @@ private struct TransformFields: View {
                         position: draft.position, rotation: draft.rotation,
                         fixed: entity.fixedBase == nil ? nil : draft.fixed,
                         size: entity.boxSize == nil ? nil : draft.size)
-                } catch { editor.error = error.localizedDescription }
+                } catch { editor.error = String(describing: error) }
             }
             Toggle("Place on floor through objects", isOn: $editor.placeOnFloor)
                 .help("Click the floor underneath the pointer, even when the tabletop hides it.")
