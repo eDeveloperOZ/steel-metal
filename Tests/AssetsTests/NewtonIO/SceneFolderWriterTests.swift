@@ -96,6 +96,71 @@ final class SceneFolderWriterTests: XCTestCase {
         XCTAssertEqual(folder.bodies.twist?.map(\.angular), states.map { SIMD3<Double>($0.angularVelocity) })
     }
 
+    func testCompiledAngularFrictionPreservesImplicitAndExplicitDimensions() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var scene = SceneDescription(name: "Angular friction")
+        for (i, dimension) in ([nil, nil, 3, 4] as [Int?]).enumerated() {
+            scene.bodies.append(.box(name: "body", mass: 1, halfExtents: .one))
+            scene.joints.append(.free("joint", child: i, pose: .translation(Double(i) * 3, 0, 0)))
+            var shape = SceneDescription.Shape(body: i, geometry: .box(halfExtents: .one))
+            shape.material.torsionalFriction = 0.04
+            shape.material.rollingFriction = i == 0 ? 0 : 0.02
+            shape.material.contactDimension = dimension
+            scene.shapes.append(shape)
+        }
+        let before = try SceneCompiler.compile(scene).model.bodyAngularFriction
+        XCTAssertEqual(before, [SIMD2(0.04, 0), SIMD2(0.04, 0.02), .zero, SIMD2(0.04, 0)])
+        try SceneFolderWriter.write(scene, to: folder)
+        let saved = try SteelScene.load(from: folder)
+        XCTAssertEqual(saved.shapes.map(\.resolvedCondim), [4, 6, 3, 4])
+        XCTAssertEqual(try SceneCompiler.compile(saved).model.bodyAngularFriction, before)
+    }
+
+    func testJointAndAdditionalMimicsPreserveCompiledRowOrderAcrossFollowers() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        var scene = SceneDescription(name: "Ordered mimic rows")
+        for i in 0..<5 {
+            scene.bodies.append(.box(name: "link", mass: 1, halfExtents: .one))
+            scene.joints.append(
+                .revolute(
+                    "hinge", parent: i == 0 ? nil : i - 1, child: i,
+                    parentFrame: .translation(0, 0, 1), axis: SIMD3(1, 0, 0)))
+        }
+        // Keep authored order different from the solver's parent-before-child layout.
+        scene.joints.swapAt(0, 3)
+        scene.joints[1].mimic = .init(leader: 0, offset: 0.125, scale: 0.5)
+        scene.joints[2].mimic = .init(leader: 1, offset: 0.25, scale: 1.5)
+        scene.joints[4].mimic = .init(leader: 0, offset: 0.375, scale: -0.5)
+        scene.mimicConstraints = [
+            .init(follower: 2, leader: 4, offset: 0.5, scale: -1, enabled: false),
+            .init(follower: 3, leader: 1, offset: 0.625, scale: 2),
+            .init(follower: 2, leader: 0, offset: 0.75, scale: 0.25),
+        ]
+        let before = try SceneCompiler.compile(scene).model.mimicConstraints
+        XCTAssertEqual(before.map(\.enabled), [true, true, true, false, true, true])
+        try SceneFolderWriter.write(scene, to: folder)
+        let after = try SceneCompiler.compile(SteelScene.load(from: folder)).model.mimicConstraints
+        XCTAssertEqual(after.map(\.followerDof), before.map(\.followerDof))
+        XCTAssertEqual(after.map(\.leaderDof), before.map(\.leaderDof))
+        XCTAssertEqual(after.map(\.followerCoordinate), before.map(\.followerCoordinate))
+        XCTAssertEqual(after.map(\.leaderCoordinate), before.map(\.leaderCoordinate))
+        XCTAssertEqual(after.map(\.offset), before.map(\.offset))
+        XCTAssertEqual(after.map(\.scale), before.map(\.scale))
+        XCTAssertEqual(after.map(\.enabled), before.map(\.enabled))
+
+        // Joint-owned D6 mimics are valid in the native solver, but a folder cannot put
+        // a D6 row after other explicit rows while retaining the native row order.
+        scene.joints[4].kind = .d6(linear: 0, angular: 1)
+        XCTAssertNoThrow(try SceneCompiler.compile(scene))
+        let unsupported = folder.appendingPathComponent("unrepresentable")
+        XCTAssertThrowsError(try SceneFolderWriter.write(scene, to: unsupported)) { error in
+            XCTAssertTrue(String(describing: error).contains("ordered folder rows"))
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: unsupported.path))
+    }
+
     func testCurvedCollidersKeepAnalyticDimensions() throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: folder) }

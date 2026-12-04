@@ -22,10 +22,7 @@ public enum SceneFolderWriter {
         }
 
         let compiled = try SceneCompiler.compile(scene)
-        let cpu = try SteelCPUSolver(
-            model: compiled.model, options: compiled.options, configuration: compiled.configuration,
-            capacity: compiled.capacity)
-        let states = compiled.bodyStates(cpu.worldBodyStates(compiled.initialState))
+        let states = compiled.initialBodyStates()
         let bodies = SceneBodies(
             count: scene.bodies.count, mass: scene.bodies.map(\.mass),
             inertia: scene.bodies.map { .init(rowMajor: $0.inertia) },
@@ -43,7 +40,8 @@ public enum SceneFolderWriter {
         var geometry = FolderGeometry()
         let shapes = try scene.shapes.map { try geometry.shape($0) }
         let visuals = try scene.visuals.map { try geometry.visual($0) }
-        let joints = try jointArrays(scene, compiled: compiled)
+        var joints = try jointArrays(scene, compiled: compiled)
+        let mimics = try mimicRows(scene, joints: &joints)
         var options: [String: JSONValue] = [
             "enable_joint_limits": .bool(true), "enable_joint_velocity_limits": .bool(true),
             "enable_joint_friction": .bool(true),
@@ -65,11 +63,7 @@ public enum SceneFolderWriter {
             gravity: vector(scene.gravity), fps: 1 / scene.timing.frameDuration, substeps: scene.timing.substeps,
             iterations: scene.solver.options.iterations, bodies: bodies, joints: joints, shapes: shapes,
             filters: scene.excludedShapePairs.map { SceneShapePair($0.a, $0.b) },
-            mimics: scene.mimicConstraints.map {
-                .init(
-                    follower: $0.follower, leader: $0.relationship.leader,
-                    c0: $0.relationship.offset, c1: $0.relationship.scale, enabled: $0.enabled)
-            },
+            mimics: mimics,
             metalActuators: scene.actuators.isEmpty ? nil : scene.actuators,
             targets: BinRange(off: 0, n: 0), targetFrames: 0, driven: 0, integralCount: 0, demo: scene.name,
             solver: SceneSolverOptions(raw: options))
@@ -99,6 +93,30 @@ public enum SceneFolderWriter {
         }
         guard renamex_np(staging.path, folder.path, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+
+    private static func mimicRows(_ scene: SceneDescription, joints: inout SceneJoints) throws -> [SceneMimic] {
+        let followers = Set(scene.mimicConstraints.map(\.follower))
+        var ordered: [SceneDescription.MimicConstraint] = []
+        // A folder's explicit rows override its joint-owned mimic for that follower. Move the
+        // overlapping joint-owned row and every subsequent joint-owned row into the explicit
+        // list so native compilation (joint order first, then additional rows) stays unchanged.
+        if let first = scene.joints.indices.first(where: { followers.contains($0) && scene.joints[$0].mimic != nil }) {
+            for i in first..<scene.joints.count {
+                guard let mimic = scene.joints[i].mimic else { continue }
+                joints.mimicJoint?[i] = -1
+                ordered.append(.init(follower: i, leader: mimic.leader, offset: mimic.offset, scale: mimic.scale))
+            }
+        }
+        ordered.append(contentsOf: scene.mimicConstraints)
+        return try ordered.map { row in
+            let mimic = row.relationship
+            let follower = scene.joints[row.follower].kind, leader = scene.joints[mimic.leader].kind
+            guard follower == .revolute || follower == .prismatic, leader == .revolute || leader == .prismatic
+            else { throw SteelSceneError.invalid("mimics", "ordered folder rows require revolute or prismatic joints") }
+            return .init(
+                follower: row.follower, leader: mimic.leader, c0: mimic.offset, c1: mimic.scale, enabled: row.enabled)
         }
     }
 
@@ -241,7 +259,7 @@ private struct FolderGeometry {
             mu: s.material.friction, gap: s.gap, margin: s.surfaceMargin, adhesion: s.adhesion,
             restitution: s.material.restitution, muTorsional: s.material.torsionalFriction,
             muRolling: s.material.rollingFriction,
-            group: s.collisionGroup, world: s.world, condim: s.material.contactDimension,
+            group: s.collisionGroup, world: s.world, condim: s.material.angular.resolvedDimension,
             ke: s.material.contactStiffness, kd: s.material.contactDamping, torsionRadius: s.minTorsionalPatchRadius)
         switch s.geometry {
         case .plane, .rectangularPlane:
