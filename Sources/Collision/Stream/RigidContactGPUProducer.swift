@@ -51,7 +51,7 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
             case let .pairCapacity(required, capacity):
                 return "\(required) candidate pairs exceed the capacity \(capacity) (maxPairsPerBody)"
             case let .contactPairCapacity(required, capacity):
-                return "\(required) pairs with contacts exceed the capacity \(capacity) (maxContactPairsPerBody)"
+                return "\(required) pairs with contacts exceed the collision producer capacity \(capacity)"
             case .crossWorldPair(let pair): return "contact pair \(pair) joins two worlds"
             case let .worldPairCapacity(world, demand, capacity):
                 return "world \(world) demanded \(demand) contact pairs, capacity \(capacity)"
@@ -149,6 +149,8 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
     /// - Parameters:
     ///   - maxPairsPerBody: candidate pairs (overlapping bounds) per enabled collider, at least
     ///     4096 in all. Dense or elongated scenes need more.
+    ///   - contactPairBudget: aggregate manifold and export budget across all worlds.
+    ///     Exceeding it fails the batch. Nil selects the collider-based estimate.
     ///   - maxContactPairsPerBody: pairs with contacts per enabled collider, at least 1024 in
     ///     all and never more than the candidates. Each has room for eight contacts; a
     ///     candidate without contacts takes none.
@@ -156,16 +158,19 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
     ///     own body exclusions.
     public convenience init(
         scene: PhysicsScene, device: MTLDevice? = nil, maxPairsPerBody: Int = 16,
-        maxContactPairsPerBody: Int = 12, filter: RigidCollisionFilter = RigidCollisionFilter()
+        maxContactPairsPerBody: Int = 12, contactPairBudget: Int? = nil, filter: RigidCollisionFilter = RigidCollisionFilter()
     ) throws {
         try self.init(scene: scene, device: device, maxPairsPerBody: maxPairsPerBody,
-                      maxContactPairsPerBody: maxContactPairsPerBody, filter: filter, exportLayout: nil)
+                      maxContactPairsPerBody: maxContactPairsPerBody, contactPairBudget: contactPairBudget, filter: filter, exportLayout: nil)
     }
 
     init(scene: PhysicsScene, device: MTLDevice?, maxPairsPerBody: Int,
-         maxContactPairsPerBody: Int, filter: RigidCollisionFilter, exportLayout: ContactExportLayout?) throws {
+         maxContactPairsPerBody: Int, contactPairBudget: Int? = nil, filter: RigidCollisionFilter, exportLayout: ContactExportLayout?) throws {
         precondition(maxPairsPerBody > 0, "maxPairsPerBody must be positive")
         precondition(maxContactPairsPerBody > 0, "maxContactPairsPerBody must be positive")
+        if let contactPairBudget, contactPairBudget <= 0 {
+            throw ProducerError.invalidEncoding("contactPairBudget must be positive")
+        }
         precondition(
             scene.settings.collisionMargin >= 0 && scene.settings.collisionMargin.isFinite,
             "collision margin must be finite and nonnegative")
@@ -200,7 +205,8 @@ public final class RigidContactGPUProducer: RigidContactMetalProducer, RigidCont
         // An unordered collider pair can publish at most one manifold. Keep a
         // single slot for an empty scene so all Metal bindings remain valid.
         let possiblePairs = max(1, enabled.count * (enabled.count - 1) / 2)
-        contactPairCapacity = min(pairCapacity, possiblePairs, max(1024, enabled.count * maxContactPairsPerBody))
+        let autoContactPairs = max(1024, enabled.count * maxContactPairsPerBody)
+        contactPairCapacity = min(pairCapacity, possiblePairs, contactPairBudget ?? autoContactPairs)
         let overflow = Self.meshContactBudget(scene: scene, policy: allocationPolicy, pairCapacity: contactPairCapacity)
         contactSlotsPerPair = overflow.maxContacts
         overflowRowCapacity = overflow.rows
