@@ -7,6 +7,7 @@ import Scene
 import Solver
 
 import CSteel
+import Collision
 import Foundation
 import Metal
 import simd
@@ -14,7 +15,7 @@ import simd
 /// Classify a solver error into a C status code.
 func steelClassify(_ error: Error) -> steel_status {
     switch error {
-    case ColoredSolverError.capacity:
+    case RigidContactGPUProducer.ProducerError.contactPairCapacity, ColoredSolverError.capacity:
         return steel_status(STEEL_ERROR_CAPACITY)
     case is ColoredSceneError:
         return steel_status(STEEL_ERROR_UNSUPPORTED)
@@ -898,7 +899,9 @@ final class SteelSimulation {
         let capacity = SteelCapacity(
             maxRowsPerWorld: Int(desc.max_rows_per_world),
             maxContactPairsPerWorld: Int(desc.max_contact_pairs_per_world), constraintFamilies: familyLimits)
+        let collisionPairBudget = desc.collision_pair_budget == 0 ? nil : Int(desc.collision_pair_budget)
         if useColored {
+            guard collisionPairBudget == nil else { throw Self.unsupportedColored("collision pair budget") }
             guard desc.contacts == STEEL_CONTACTS_AUTO,
                 desc.failure_policy == STEEL_FAILURE_STRICT,
                 desc.friction_law != STEEL_FRICTION_MATERIAL,
@@ -965,12 +968,13 @@ final class SteelSimulation {
                 }
                 return try SteelCollisionPipeline(
                     binding: binding, model: candidate.model, linkFriction: linkFriction,
-                    device: device, minimumGap: gap)
+                    device: device, minimumGap: gap, contactPairBudget: collisionPairBudget)
             }
             if let binding = compiled.contacts {
                 model.setContactPatchLinkFriction(linkFriction)
                 let pipeline = try SteelCollisionPipeline(
-                    binding: binding, model: model, linkFriction: linkFriction, device: device)
+                    binding: binding, model: model, linkFriction: linkFriction, device: device,
+                    contactPairBudget: collisionPairBudget)
                 backend = .serial(
                     try SteelResidentSolver(
                         model: model, initialState: SteelState(model: model),
@@ -979,6 +983,9 @@ final class SteelSimulation {
                         configuration: configuration, failurePolicy: policy),
                     contacts: steel_contacts(STEEL_CONTACTS_PIPELINE))
             } else {
+                guard collisionPairBudget == nil else {
+                    throw SteelCError.invalid("collision_pair_budget requires the collision pipeline")
+                }
                 backend = .serial(
                     try SteelResidentSolver(
                         model: model, initialState: SteelState(model: model), options: options,
@@ -1011,6 +1018,9 @@ final class SteelSimulation {
         case steel_contacts(STEEL_CONTACTS_PIPELINE): usePipeline = true
         default: throw SteelCError.invalid("unknown contacts \(desc.contacts)")
         }
+        guard usePipeline || collisionPairBudget == nil else {
+            throw SteelCError.invalid("collision_pair_budget requires the collision pipeline")
+        }
         var model = try builder.makeModel(worlds: worlds, builtInShapes: !usePipeline)
         let linkFriction = try Self.applyWorldParameters(desc, to: &model)
         let geometry = SteelCollisionGeometry(builder)
@@ -1018,12 +1028,12 @@ final class SteelSimulation {
         makeBackwardDetector = { gap in
             try SteelCollisionPipeline(
                 builder: geometry, worlds: worlds, dt: candidateDt, margin: candidateMargin,
-                linkFriction: linkFriction, device: device, minimumGap: gap)
+                linkFriction: linkFriction, device: device, minimumGap: gap, contactPairBudget: collisionPairBudget)
         }
         if usePipeline {
             let pipeline = try SteelCollisionPipeline(
                 builder: geometry, worlds: worlds, dt: desc.dt, margin: options.contactMargin,
-                linkFriction: linkFriction, device: device)
+                linkFriction: linkFriction, device: device, contactPairBudget: collisionPairBudget)
             model.contactBodyOfShape = pipeline.contactBodyOfShape
             model.contactPatchLeaves = pipeline.patchLeaves
             model.setContactPatchLinkFriction(linkFriction)

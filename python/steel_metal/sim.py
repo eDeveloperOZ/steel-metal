@@ -241,6 +241,10 @@ class Sim:
     Joints and links are addressed by name: ``joint("elbow")``,
     ``joint_index``, ``dof_slice``, ``coord_slice``, ``set_targets``; ``links``
     lists the layout of every link.
+    ``collision_pair_budget`` caps the total number of manifolds the serial GPU
+    collision producer allocates across the batch. It is independent of the
+    solver's per-world pair limit and the broad-phase candidate capacity.
+    Exceeding the aggregate budget reports a batch capacity failure.
     """
 
     OUTPUTS = ("joint_q", "joint_qd", "body_position", "body_rotation")
@@ -250,6 +254,7 @@ class Sim:
                  iterations: int = 12, velocity_iterations: int = 0,
                  contact_response: Optional[str] = None, preset: str = "default", on_failure: str = "raise",
                  max_rows_per_world: int = 64, max_contact_pairs_per_world: int = 16,
+                 collision_pair_budget: Optional[int] = None,
                  articulation_constraint_max: Optional[int] = None, free_body_constraint_max: Optional[int] = None,
                  propagation_constraint_max: Optional[int] = None,
                  world_parameters: Optional[WorldParameters] = None, contacts: str = "auto",
@@ -310,6 +315,11 @@ class Sim:
         desc.velocity_iterations = int(velocity_iterations)
         desc.max_rows_per_world = int(max_rows_per_world)
         desc.max_contact_pairs_per_world = int(max_contact_pairs_per_world)
+        if collision_pair_budget is not None:
+            if (isinstance(collision_pair_budget, bool) or not isinstance(collision_pair_budget, (int, np.integer))
+                    or not 1 <= collision_pair_budget <= 0xFFFFFFFF):
+                raise InvalidArgumentError("collision_pair_budget must be a positive uint32")
+            desc.collision_pair_budget = collision_pair_budget
         keep = []  # parameter arrays stay alive until the sim is created
         if world_parameters is not None:
             links = model.link_count
