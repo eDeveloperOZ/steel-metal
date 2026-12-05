@@ -161,6 +161,7 @@ extension SteelMetalSolver: SteelMaskedResettableSolver {
         let worlds = mask.selectedWorlds
         guard !worlds.isEmpty else { return }
         invalidateObservations(worlds: worlds)
+        clearBodyParentForces(worlds: worlds)
         invalidateMassMatrix(worlds: worlds)
         let rowsPerPair = SteelWarmLayout.rowsPerPair
         let warm = bWarmStore.contents().assumingMemoryBound(to: Float.self)
