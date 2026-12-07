@@ -68,15 +68,51 @@ private struct OrientationControls: View {
     }
 }
 
-private final class TransformDraft: ObservableObject {
-    @Published var position: SIMD3<Double>
-    @Published var size: SIMD3<Double>
+struct UnappliedTransformPreference: PreferenceKey {
+    static let defaultValue = false
+    static func reduce(value: inout Bool, nextValue: () -> Bool) { value = value || nextValue() }
+}
+
+final class TransformDraft: ObservableObject {
+    @Published var position: [String]
+    @Published var size: [String]
     @Published var fixed: Bool
 
     init(_ entity: SceneEntity) {
-        position = entity.position
-        size = entity.boxSize ?? .zero
+        position = Self.fields(entity.position)
+        size = Self.fields(entity.boxSize ?? .zero)
         fixed = entity.fixedBase ?? false
+    }
+
+    private static func fields(_ vector: SIMD3<Double>) -> [String] {
+        [vector.x, vector.y, vector.z].map {
+            String($0).replacingOccurrences(of: ".", with: Locale.current.decimalSeparator ?? ".")
+        }
+    }
+
+    private func vector(_ fields: [String]) -> SIMD3<Double>? {
+        let numbers = fields.compactMap {
+            Double(
+                $0.trimmingCharacters(in: .whitespaces)
+                    .replacingOccurrences(of: Locale.current.decimalSeparator ?? ".", with: "."))
+        }
+        guard numbers.count == 3, numbers.allSatisfy(\.isFinite) else { return nil }
+        return SIMD3(numbers[0], numbers[1], numbers[2])
+    }
+
+    func differs(from entity: SceneEntity) -> Bool {
+        vector(position) != entity.position || (entity.boxSize != nil && vector(size) != entity.boxSize)
+            || (entity.fixedBase != nil && fixed != entity.fixedBase)
+    }
+
+    @MainActor func apply(to entity: SceneEntity, in editor: SceneEditor) throws {
+        guard editor.selectedID == entity.id else { return }
+        guard let location = vector(position), let dimensions = vector(size) else {
+            throw ViewerError.rendering("Enter a finite number in each field.")
+        }
+        try editor.configureSelection(
+            position: location, rotation: entity.rotationDegrees,
+            fixed: entity.fixedBase == nil ? nil : fixed, size: entity.boxSize == nil ? nil : dimensions)
     }
 }
 
@@ -103,18 +139,17 @@ private struct TransformFields: View {
             }
             Button("Apply changes") {
                 do {
-                    try editor.configureSelection(
-                        position: draft.position, rotation: entity.rotationDegrees,
-                        fixed: entity.fixedBase == nil ? nil : draft.fixed,
-                        size: entity.boxSize == nil ? nil : draft.size)
+                    try draft.apply(to: entity, in: editor)
                 } catch { editor.error = String(describing: error) }
             }
+            .disabled(!draft.differs(from: entity))
             Toggle("Place on floor through objects", isOn: $editor.placeOnFloor)
                 .help("Click the floor underneath the pointer, even when the tabletop hides it.")
         }
+        .preference(key: UnappliedTransformPreference.self, value: draft.differs(from: entity))
     }
 
-    private func vectorFields(_ title: String, value: Binding<SIMD3<Double>>) -> some View {
+    private func vectorFields(_ title: String, value: Binding<[String]>) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(title).font(.caption)
             HStack(spacing: 5) {
@@ -123,9 +158,7 @@ private struct TransformFields: View {
                     Text(axis).font(.caption2)
                     TextField(
                         axis,
-                        value: Binding(
-                            get: { value.wrappedValue[i] },
-                            set: { value.wrappedValue[i] = $0 }), format: .number.precision(.fractionLength(0...8))
+                        text: Binding(get: { value.wrappedValue[i] }, set: { value.wrappedValue[i] = $0 })
                     )
                     .accessibilityLabel("\(title) \(axis)")
                 }

@@ -15,14 +15,35 @@ final class SceneEditor: ObservableObject {
         case untitled, modified, saved(URL)
     }
 
-    @Published private(set) var saveStatus: SaveStatus = .untitled
-    private var revision: UInt64 = 0
-    @Published private(set) var scene = EditorScene() {
-        didSet {
-            revision += 1
-            saveStatus = .modified
+    // Imported assets are immutable for the life of an instance. The editor changes
+    // membership, ordering and these authored properties; playback changes none of them.
+    private struct SavedItem: Equatable {
+        let id: UUID
+        let position, rotation: SIMD3<Double>
+        let size: SIMD3<Double>?
+        let fixed: Bool?
+        let support: UUID?
+
+        init(_ item: SceneEntity) {
+            id = item.id
+            position = item.position
+            rotation = item.rotationDegrees
+            size = item.boxSize
+            fixed = item.fixedBase
+            support = item.support
         }
     }
+
+    private var documentID = UUID()
+    @Published private var folderCopy: (url: URL, items: [SavedItem])?
+    var savedFolder: URL? { folderCopy?.url }
+    var saveStatus: SaveStatus {
+        guard let folderCopy else { return scene.isEmpty ? .untitled : .modified }
+        let matches = scene.entities.elementsEqual(folderCopy.items) { SavedItem($0) == $1 }
+        return matches ? .saved(folderCopy.url) : .modified
+    }
+
+    @Published private(set) var scene = EditorScene()
     @Published private(set) var selectedID: UUID?
     var selectedName: String? { selectedID.flatMap { scene.entity($0)?.name } }
     @Published private(set) var preview: PlayerModel?
@@ -41,7 +62,8 @@ final class SceneEditor: ObservableObject {
 
     func newScene() throws {
         try replaceScene(EditorScene())
-        saveStatus = .untitled
+        documentID = UUID()
+        folderCopy = nil
         preview = nil
     }
 
@@ -79,14 +101,15 @@ final class SceneEditor: ObservableObject {
     }
 
     func saveScene(to folder: URL) async throws {
-        let authored = scene, savingRevision = revision
+        let authored = scene, savingDocument = documentID
         try await Task.detached(priority: .userInitiated) { try authored.save(to: folder) }.value
-        if revision == savingRevision { saveStatus = .saved(folder) }
+        if documentID == savingDocument { folderCopy = (folder, authored.entities.map(SavedItem.init)) }
     }
 
     func openScene(_ loaded: EditorScene, from folder: URL? = nil) throws {
         try replaceScene(loaded, frameContents: true)
-        saveStatus = folder.map(SaveStatus.saved) ?? .modified
+        documentID = UUID()
+        folderCopy = folder.map { ($0, loaded.entities.map(SavedItem.init)) }
         preview = nil
     }
 
