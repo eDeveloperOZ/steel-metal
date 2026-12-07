@@ -11,6 +11,9 @@ struct SelectionInspector: View {
             entity.kind != .table
         {
             TransformFields(editor: editor, entity: entity).id(id)
+            if entity.kind == .robot, entity.model.actuators.contains(where: { $0.kind == .position }) {
+                Text("Press Play to move the joints.").font(.caption)
+            }
         }
     }
 }

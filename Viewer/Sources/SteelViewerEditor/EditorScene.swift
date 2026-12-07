@@ -48,7 +48,8 @@ struct EditorScene {
                 return overlapsTable($0, at: point, margin: SIMD2(Self.halfWidth, Self.halfDepth))
             }
             let size = $0.halfFootprint
-            return ($0.position.z > 0 || size.x > Self.halfWidth || size.y > Self.halfDepth)
+            let floorRobot = $0.kind == .robot && $0.fixedBase == false && $0.support == nil
+            return (floorRobot || $0.position.z > 0 || size.x > Self.halfWidth || size.y > Self.halfDepth)
                 && abs($0.position.x - point.x) <= size.x + Self.halfWidth
                 && abs($0.position.y - point.y) <= size.y + Self.halfDepth
         }) {
@@ -84,7 +85,8 @@ struct EditorScene {
 
     @discardableResult
     mutating func addRobot(_ scene: SceneDescription, name: String? = nil, catalogSource: URL? = nil) -> UUID {
-        let id = add(.robot, name: name ?? scene.name, model: scene, start: .zero, spacing: 0.26)
+        let floating = scene.joints.contains { $0.parent == nil && !$0.isLoopClosure && $0.kind == .free }
+        let id = add(.robot, name: name ?? scene.name, model: scene, start: .zero, spacing: 0.26, floorOnly: floating)
         entities[entities.count - 1].catalogSource = catalogSource
         if let root = scene.joints.first(where: { $0.parent == nil && !$0.isLoopClosure }),
             root.kind == .fixed || root.kind == .free
@@ -99,7 +101,7 @@ struct EditorScene {
     mutating func add(
         _ kind: SceneEntity.Kind = .object, name: String, model: SceneDescription, start: SIMD3<Double> = .zero,
         spacing: Double = 0.10,
-        halfFootprint: SIMD2<Double> = .zero
+        halfFootprint: SIMD2<Double> = .zero, floorOnly: Bool = false
     ) -> UUID {
         let table = entities.first { $0.kind == .table }
         var point = (table?.position ?? .zero) + start
@@ -108,7 +110,7 @@ struct EditorScene {
             let margin = halfFootprint
             let nearby = entities.filter { $0.kind == .table && overlapsTable($0, at: point, margin: margin) }
             let fits = nearby.first { overlapsTable($0, at: point, margin: -margin) }
-            if fits != nil || nearby.isEmpty {
+            if (!floorOnly && fits != nil) || nearby.isEmpty {
                 support = fits?.id
                 point.z = fits.map { $0.position.z + Self.tableHeight } ?? 0
                 if !entities.contains(where: { $0.kind != .table && simd_distance($0.position, point) < spacing * 0.8 })

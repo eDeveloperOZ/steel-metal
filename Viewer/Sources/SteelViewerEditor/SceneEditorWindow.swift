@@ -63,7 +63,13 @@ struct EditorView: View {
             .padding(10)
             Divider()
             if let preview = editor.preview {
-                ViewerView(model: preview)
+                HStack(spacing: 0) {
+                    if let controls = editor.jointControls {
+                        RobotJointPanel(controls: controls)
+                        Divider()
+                    }
+                    ViewerView(model: preview)
+                }
             } else {
                 HStack(spacing: 0) {
                     if !editor.scene.isEmpty {
@@ -149,11 +155,10 @@ struct EditorView: View {
 
     private func loadRobot(_ robot: EditorCatalog.Robot) {
         perform("Loading \(robot.name)…") {
-            let url = try await robot.resolvedURL()
-            let asset = try await Task.detached(priority: .userInitiated) { try SceneEditor.importRobot(at: url) }.value
+            let asset = try await robot.load()
             try Task.checkCancellation()
             try editor.addRobot(
-                asset, name: robot.name, catalogSource: robot.id == EditorCatalog.so101.id ? robot.id : nil)
+                asset, name: robot.name, catalogSource: robot.assets?.upstreamModel)
             catalog.remember(robot)
         }
     }

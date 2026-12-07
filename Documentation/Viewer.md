@@ -35,6 +35,12 @@ Choose **Add Robot → Import MJCF…** for a fixed-base robot. Keep its XML fil
 swift run -c release --package-path Viewer steel-viewer edit path/to/robot.xml
 ```
 
+### Operating the catalog robots
+
+Choose **Add Robot → SO-101**, then **Play**. The Joint targets panel drives the shoulder, elbow, wrist and gripper within their imported limits. The arm starts with its base mounted. Each slider commands the simulated position servo. **Return to Edit** ends the preview and restores the authored scene.
+
+**Add Robot → Unitree G1** loads the 29-DOF model with rigid hands. The first selection fetches about 19 MiB of verified assets, which subsequent sessions reuse. The pelvis is free as authored. An unsupported G1 falls under gravity during playback. To inspect the articulated body with its pelvis mounted, select it, choose **Base → Fixed**, then **Apply changes** before playing. The catalog entry includes the model and its actuators; walking requires a balance controller.
+
 ### Extend the menus
 
 To contribute a robot, add its licensed MJCF and any required meshes under [Resources/Robots](../Viewer/Sources/SteelViewerEditor/Resources/Robots) and register the model in [catalog.json](../Viewer/Sources/SteelViewerEditor/Resources/Robots/catalog.json). To add a built-in object, define its geometry as a scene description and register an entry in [EditorCatalog.swift](../Viewer/Sources/SteelViewerEditor/EditorCatalog.swift). The entry inserts an instance using its local origin and footprint. The editor handles listing, picking and deletion for every entry. Follow the project's [asset licensing guidelines](../CONTRIBUTING.md#third-party-code-and-assets).
