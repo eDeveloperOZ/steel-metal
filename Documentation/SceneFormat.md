@@ -31,8 +31,16 @@ local transforms, joint coordinates and velocities, body poses and the initial c
 publishes the new folder after validating its contents. An existing destination is preserved.
 
 The initial writer supports a single serial world with boxes, planes, spheres, capsules, cylinders and convex hulls. Curved colliders carry their analytic dimensions and a fallback hull. Mesh visuals are embedded. The optional `steel_metal_actuators` metadata records the names, joint and DOF indices, kinds, gears and control ranges of imported actuators. Their physical drives are stored in the standard joint arrays. Unsupported geometry, source equality records and passthrough bodies produce an error. This API exports an initial configuration.
-It writes the clock, iteration count and joint drive/limit settings. Other solver tuning uses
-the scene-folder reader's defaults on reload. Texture references, UVs and baked playback belong to
+
+The writer stores the clock, iterations, joint drive/limit settings, `baumgarte`, `contact_speculative_scale`,
+`velocity_limit_activation_fraction` and `contact_warmstart` in the standard Newton fields.
+The optional top-level `steel_metal_solver` object records `integrator`, `frictionModel`, `impactModel`
+and `massMatrixRelativeLoad`. Additional entries preserve authored options that differ from the settings obtained
+by reading the standard fields. Keys match the Swift option names. A null clears an optional value and
+`"Infinity"` denotes an unbounded gap. Direct Metal folder imports restore these settings. Folders without the
+extension keep their existing Newton defaults.
+
+Texture references, UVs and baked playback belong to
 the source format and are currently absent from `SceneDescription`. Saving from that description
 preserves the mesh geometry and color only. The MJCF importer currently ignores texture assets.
 

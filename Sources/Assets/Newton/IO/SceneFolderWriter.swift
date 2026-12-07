@@ -42,7 +42,12 @@ public enum SceneFolderWriter {
         let visuals = try scene.visuals.map { try geometry.visual($0) }
         var joints = try jointArrays(scene, compiled: compiled)
         let mimics = try mimicRows(scene, joints: &joints)
+        let authored = scene.solver.options
         var options: [String: JSONValue] = [
+            "baumgarte": .number(Double(authored.beta)),
+            "contact_speculative_scale": .number(Double(authored.contactSpeculativeScale)),
+            "velocity_limit_activation_fraction": .number(Double(authored.velocityLimitActivationFraction)),
+            "contact_warmstart": .bool(authored.contactWarmStart),
             "enable_joint_limits": .bool(true), "enable_joint_velocity_limits": .bool(true),
             "enable_joint_friction": .bool(true),
             "articulated_contact_response": .string(
@@ -59,14 +64,20 @@ public enum SceneFolderWriter {
             }
             options["drive_mode"] = .string(first.clampsExplicitEffort ? "augmented" : "rows")
         }
+        let portable = SceneSolverOptions(raw: options)
+        let fps = 1 / scene.timing.frameDuration
+        let baseline = try SceneCompiler.solverSettings(
+            portable, iterations: authored.iterations, dt: 1 / fps / Double(scene.timing.substeps)
+        ) { throw SceneCompileError.unsupported($0) }
         let document = SceneDocument(
-            gravity: vector(scene.gravity), fps: 1 / scene.timing.frameDuration, substeps: scene.timing.substeps,
+            gravity: vector(scene.gravity), fps: fps, substeps: scene.timing.substeps,
             iterations: scene.solver.options.iterations, bodies: bodies, joints: joints, shapes: shapes,
             filters: scene.excludedShapePairs.map { SceneShapePair($0.a, $0.b) },
             mimics: mimics,
             metalActuators: scene.actuators.isEmpty ? nil : scene.actuators,
+            metalSolver: try SceneFolderSolver.overrides(for: authored, relativeTo: baseline.options),
             targets: BinRange(off: 0, n: 0), targetFrames: 0, driven: 0, integralCount: 0, demo: scene.name,
-            solver: SceneSolverOptions(raw: options))
+            solver: portable)
         let camera = scene.camera.map { SceneCamera(eye: vector($0.eye), target: vector($0.target)) }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys]

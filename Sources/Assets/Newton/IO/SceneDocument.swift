@@ -36,6 +36,8 @@ public struct SceneDocument: Codable, Sendable {
     public var equalities: [SceneEquality]?
     /// Optional Metal authoring metadata. The actual drive parameters remain in the standard joint arrays.
     public var metalActuators: [SceneDescription.Actuator]?
+    /// Native solver settings that the portable solver fields do not reproduce.
+    public var metalSolver: [String: JSONValue]?
     /// Baked drive targets, float32 in `scene.bin`: `target_frames` rows of `driven` values.
     public var targets: BinRange
     public var targetFrames: Int
@@ -65,6 +67,7 @@ public struct SceneDocument: Codable, Sendable {
     enum CodingKeys: String, CodingKey {
         case gravity, fps, substeps, iterations, bodies, joints, shapes, filters, mimics, equalities, targets, worlds
         case metalActuators = "steel_metal_actuators"
+        case metalSolver = "steel_metal_solver"
         case targetFrames = "target_frames"
         case driven
         case targetsHeld = "targets_held"
