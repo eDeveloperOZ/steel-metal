@@ -11,7 +11,18 @@ import SwiftUI
 @MainActor
 final class SceneEditor: ObservableObject {
     let stage: ViewerStage
-    @Published private(set) var scene = EditorScene()
+    enum SaveStatus: Equatable {
+        case untitled, modified, saved(URL)
+    }
+
+    @Published private(set) var saveStatus: SaveStatus = .untitled
+    private var revision: UInt64 = 0
+    @Published private(set) var scene = EditorScene() {
+        didSet {
+            revision += 1
+            saveStatus = .modified
+        }
+    }
     @Published private(set) var selectedID: UUID?
     var selectedName: String? { selectedID.flatMap { scene.entity($0)?.name } }
     @Published private(set) var preview: PlayerModel?
@@ -30,6 +41,7 @@ final class SceneEditor: ObservableObject {
 
     func newScene() throws {
         try replaceScene(EditorScene())
+        saveStatus = .untitled
         preview = nil
     }
 
@@ -66,8 +78,15 @@ final class SceneEditor: ObservableObject {
         return try MJCFImporter(options: options).load(url)
     }
 
-    func openScene(_ loaded: EditorScene) throws {
+    func saveScene(to folder: URL) async throws {
+        let authored = scene, savingRevision = revision
+        try await Task.detached(priority: .userInitiated) { try authored.save(to: folder) }.value
+        if revision == savingRevision { saveStatus = .saved(folder) }
+    }
+
+    func openScene(_ loaded: EditorScene, from folder: URL? = nil) throws {
         try replaceScene(loaded, frameContents: true)
+        saveStatus = folder.map(SaveStatus.saved) ?? .modified
         preview = nil
     }
 
@@ -141,6 +160,18 @@ final class SceneEditor: ObservableObject {
         selectedID = nil
     }
 
+    func rotateSelection(to angles: SIMD3<Double>) throws {
+        guard preview == nil, let id = selectedID, let player = editPlayer,
+            scene.entity(id)?.rotationDegrees != angles
+        else { return }
+        var changed = scene
+        guard changed.rotate(id, to: angles) else {
+            throw ViewerError.rendering("The rotated item needs more clearance.")
+        }
+        try applyPlacement(changed, player: player)
+        selectedID = id
+    }
+
     func configureSelection(position: SIMD3<Double>, rotation: SIMD3<Double>, fixed: Bool?, size: SIMD3<Double>?) throws
     {
         guard preview == nil, let selectedID else { return }
@@ -149,6 +180,12 @@ final class SceneEditor: ObservableObject {
         else {
             throw ViewerError.rendering(
                 "Check the dimensions and position. The box must clear the floor and table geometry.")
+        }
+        if let before = scene.entity(selectedID), let after = changed.entity(selectedID),
+            before.position == after.position, before.rotationDegrees == after.rotationDegrees,
+            before.fixedBase == after.fixedBase, before.boxSize == after.boxSize, before.support == after.support
+        {
+            return
         }
         if let player = editPlayer, let before = scene.entity(selectedID),
             before.fixedBase == fixed, before.boxSize == size

@@ -1,16 +1,18 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import SteelViewer
 import SwiftUI
 
 struct SelectionInspector: View {
     @ObservedObject var editor: SceneEditor
 
     var body: some View {
-        if editor.preview == nil, let id = editor.selectedID, let entity = editor.scene.entity(id),
-            entity.kind != .table
-        {
-            TransformFields(editor: editor, entity: entity).id(id)
+        if editor.preview == nil, let id = editor.selectedID, let entity = editor.scene.entity(id) {
+            OrientationControls(editor: editor, entity: entity)
+            if entity.kind != .table {
+                TransformFields(editor: editor, entity: entity).id(id)
+            }
             if entity.kind == .robot, entity.model.actuators.contains(where: { $0.kind == .position }) {
                 Text("Press Play to move the joints.").font(.caption)
             }
@@ -18,15 +20,61 @@ struct SelectionInspector: View {
     }
 }
 
+private struct OrientationControls: View {
+    @ObservedObject var editor: SceneEditor
+    let entity: SceneEntity
+    @ViewState private var axis = 0
+
+    private var angle: Double { entity.rotationDegrees[axis] }
+
+    private func rotate(to angle: Double) {
+        // Preserve the other components, including edits made since the last redraw.
+        guard let current = editor.scene.entity(entity.id), editor.selectedID == entity.id else { return }
+        var angles = current.rotationDegrees
+        angles[axis] = angle
+        do { try editor.rotateSelection(to: angles) } catch { editor.error = String(describing: error) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Picker("Rotation", selection: $axis) {
+                Text("X").tag(0)
+                Text("Y").tag(1)
+                Text("Z").tag(2)
+            }.pickerStyle(.segmented)
+            Slider(
+                value: Binding(get: { wrapped(angle) }, set: { rotate(to: $0) }),
+                in: -180...180, step: 1
+            ).accessibilityLabel("Rotation about " + ["X", "Y", "Z"][axis])
+            HStack {
+                Button("−90°") { rotate(to: wrapped(angle - 90)) }
+                TextField(
+                    "Angle", value: Binding(get: { angle }, set: { rotate(to: $0) }),
+                    format: .number.precision(.fractionLength(0...8))
+                )
+                .accessibilityLabel("Angle in degrees")
+                Text("°")
+                Button("+90°") { rotate(to: wrapped(angle + 90)) }
+            }
+        }
+        .padding(.bottom, 6)
+    }
+
+    private func wrapped(_ angle: Double) -> Double {
+        let degrees = angle.truncatingRemainder(dividingBy: 360)
+        if degrees > 180 { return degrees - 360 }
+        if degrees < -180 { return degrees + 360 }
+        return degrees
+    }
+}
+
 private final class TransformDraft: ObservableObject {
     @Published var position: SIMD3<Double>
-    @Published var rotation: SIMD3<Double>
     @Published var size: SIMD3<Double>
     @Published var fixed: Bool
 
     init(_ entity: SceneEntity) {
         position = entity.position
-        rotation = entity.rotationDegrees
         size = entity.boxSize ?? .zero
         fixed = entity.fixedBase ?? false
     }
@@ -46,7 +94,6 @@ private struct TransformFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             vectorFields("Position (m)", value: $draft.position)
-            vectorFields("Rotation (°)", value: $draft.rotation)
             if entity.boxSize != nil { vectorFields("Box size (m)", value: $draft.size) }
             if entity.fixedBase != nil {
                 Picker("Base", selection: $draft.fixed) {
@@ -57,7 +104,7 @@ private struct TransformFields: View {
             Button("Apply changes") {
                 do {
                     try editor.configureSelection(
-                        position: draft.position, rotation: draft.rotation,
+                        position: draft.position, rotation: entity.rotationDegrees,
                         fixed: entity.fixedBase == nil ? nil : draft.fixed,
                         size: entity.boxSize == nil ? nil : draft.size)
                 } catch { editor.error = String(describing: error) }
