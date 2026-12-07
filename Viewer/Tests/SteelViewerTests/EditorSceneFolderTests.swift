@@ -94,7 +94,7 @@ final class EditorSceneFolderTests: XCTestCase {
         XCTAssertEqual(digest, "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4")
         let source = try String(contentsOf: notices.appendingPathComponent("SOURCE.md"), encoding: .utf8)
         XCTAssertTrue(source.contains("TheRobotStudio"))
-        XCTAssertTrue(source.contains(SO101Assets.revision))
+        XCTAssertTrue(source.contains(CatalogRobotAssets.so101.revision))
         restored.remove(catalogID)
         let localOnly = directory.appendingPathComponent("local")
         try restored.save(to: localOnly)

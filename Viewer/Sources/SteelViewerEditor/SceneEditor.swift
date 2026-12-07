@@ -15,6 +15,7 @@ final class SceneEditor: ObservableObject {
     @Published private(set) var selectedID: UUID?
     var selectedName: String? { selectedID.flatMap { scene.entity($0)?.name } }
     @Published private(set) var preview: PlayerModel?
+    private(set) var jointControls: RobotJointControls?
     @Published var placeOnFloor = false
     @Published private(set) var placementMessage: String?
     @Published var error: String?
@@ -58,10 +59,10 @@ final class SceneEditor: ObservableObject {
         try addRobot(Self.importRobot(at: url), name: name ?? url.deletingPathExtension().lastPathComponent)
     }
 
-    nonisolated static func importRobot(at url: URL) throws -> ImportedAsset {
+    nonisolated static func importRobot(at url: URL, fixedBase: Bool = true) throws -> ImportedAsset {
         var options = MJCFImporter.Options()
         options.groundIfMissing = false
-        options.base = .fixed
+        options.base = fixedBase ? .fixed : .asAuthored
         return try MJCFImporter(options: options).load(url)
     }
 
@@ -200,14 +201,22 @@ final class SceneEditor: ObservableObject {
     func togglePreview() throws {
         guard let editPlayer else { return }
         if preview == nil {
-            let content = try SimulationContent.description(scene.description)
+            let authored = scene
+            var controls: RobotJointControls?
+            let content = try SimulationContent.description(authored.description) { compiled in
+                let panel = RobotJointControls(scene: authored, compiled: compiled)
+                controls = panel.joints.isEmpty ? nil : panel
+                return controls
+            }
             let playback = try ConcurrentSessionPlayer.make(
                 content, settings: SimulationSettings(content: content, backend: .metal),
                 playing: true, speed: 1, textures: stage.textures)
             try stage.replace(player: playback)
+            jointControls = controls
             preview = PlayerModel(stage: stage)
         } else {
             try stage.replace(player: editPlayer)
+            jointControls = nil
             preview = nil
         }
         selectedID = nil

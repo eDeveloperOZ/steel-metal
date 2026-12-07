@@ -12,6 +12,9 @@ struct SelectionInspector: View {
         {
             VStack(alignment: .leading, spacing: 8) {
                 TransformFields(editor: editor, entity: entity)
+                if entity.kind == .robot, entity.model.actuators.contains(where: { $0.kind == .position }) {
+                    Text("Press Play to move the joints.").font(.caption)
+                }
                 if let report = entity.importReport {
                     ImportReportInspector(name: entity.name, report: report)
                 }
