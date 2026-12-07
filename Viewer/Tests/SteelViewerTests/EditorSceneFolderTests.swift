@@ -43,6 +43,41 @@ final class EditorSceneFolderTests: XCTestCase {
         XCTAssertEqual(editor.saveStatus, .untitled)
     }
 
+    @MainActor
+    func testApplyChangesThenPlayKeepsSceneAppliedAndTracksFolderIndependently() async throws {
+        let folder = try temporaryDirectory().appendingPathComponent("Applied cube")
+        let editor = try SceneEditor()
+        try editor.addObject(EditorCatalog.cube)
+        let cube = try XCTUnwrap(editor.scene.entities.first)
+        editor.select(cube.id)
+        let draft = TransformDraft(cube)
+        XCTAssertFalse(draft.differs(from: cube))
+        draft.size[0] = "0.12"
+        XCTAssertTrue(draft.differs(from: cube))
+        try draft.apply(to: cube, in: editor)
+        let applied = try XCTUnwrap(editor.scene.entity(cube.id))
+        XCTAssertEqual(applied.boxSize?.x, 0.12)
+        XCTAssertFalse(draft.differs(from: applied))
+        XCTAssertNil(editor.savedFolder)
+        try editor.togglePreview()
+        try editor.togglePreview()
+        XCTAssertFalse(TransformDraft(try XCTUnwrap(editor.scene.entity(cube.id))).differs(from: applied))
+        try await editor.saveScene(to: folder)
+        editor.select(cube.id)
+        draft.size[0] = "invalid"
+        XCTAssertThrowsError(try draft.apply(to: applied, in: editor))
+        XCTAssertTrue(draft.differs(from: applied))
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+        draft.size[0] = "0.1200"
+        XCTAssertFalse(draft.differs(from: applied))
+        draft.size[0] = "0.15"
+        try draft.apply(to: applied, in: editor)
+        XCTAssertEqual(editor.saveStatus, .modified)
+        draft.size[0] = "0.12"
+        try draft.apply(to: try XCTUnwrap(editor.scene.entity(cube.id)), in: editor)
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+    }
+
     func testRelocatedSceneRetainsEditableInstancesAndSharedGeometry() throws {
         let directory = try temporaryDirectory()
         let original = directory.appendingPathComponent("original")

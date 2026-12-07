@@ -21,6 +21,7 @@ public enum SceneEditorWindow {
 struct EditorView: View {
     @ObservedObject var editor: SceneEditor
     @ViewState var catalog: EditorCatalog
+    @ViewState private var hasUnappliedChanges = false
     @ViewState private var confirmsNewScene = false
     @ViewState private var operation: String?
     @ViewState private var operationTask: Task<Void, Never>?
@@ -109,15 +110,28 @@ struct EditorView: View {
                     }
                 }
             }
-            switch editor.saveStatus {
-            case .untitled: EmptyView()
-            case .modified:
-                statusLabel("Unsaved changes", icon: "circle.fill")
-            case .saved(let folder):
-                statusLabel("Saved · " + folder.lastPathComponent, icon: "checkmark.circle")
-                    .help(folder.path)
+            if !editor.scene.isEmpty || editor.savedFolder != nil {
+                HStack {
+                    if hasUnappliedChanges {
+                        Label("Unapplied changes", systemImage: "pencil")
+                    } else {
+                        Label("Saved to scene", systemImage: "checkmark.circle")
+                    }
+                    Spacer()
+                    switch editor.saveStatus {
+                    case .saved(let folder):
+                        Text("Saved to " + folder.lastPathComponent).help(folder.path)
+                    case .modified where editor.savedFolder != nil:
+                        Text("Folder copy needs updating")
+                    default:
+                        Text("Session only · Save As… to keep")
+                    }
+                }
+                .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                .padding(.horizontal, 10).padding(.vertical, 4)
             }
         }
+        .onPreferenceChange(UnappliedTransformPreference.self) { hasUnappliedChanges = $0 }
         .frame(minWidth: 790, minHeight: 480)
         .disabled(operation != nil)
         .overlay {
@@ -143,13 +157,6 @@ struct EditorView: View {
         } message: {
             Text(editor.error ?? "")
         }
-    }
-
-    private func statusLabel(_ text: String, icon: String) -> some View {
-        Label(text, systemImage: icon)
-            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 10).padding(.vertical, 4)
     }
 
     private func attempt(_ operation: () throws -> Void) {
