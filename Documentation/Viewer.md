@@ -37,7 +37,7 @@ swift run -c release --package-path Viewer steel-viewer edit path/to/robot.xml
 
 ### Operating the catalog robots
 
-Choose **Add Robot → SO-101**, then **Play**. The Joint targets panel drives the shoulder, elbow, wrist and gripper within their imported limits. The arm starts with its base mounted. Each slider commands the simulated position servo. **Return to Edit** ends the preview and restores the authored scene.
+Choose **Add Robot → SO-101**, then **Play**. The Joint targets panel drives the shoulder, elbow, wrist and gripper within their imported limits. The arm starts with its base mounted. Each slider commands the simulated position servo. **Reset** (R) restores all robots to the scene’s starting state, including the targets shown by the sliders. **Return to Edit** ends the preview and restores the authored scene.
 
 **Add Robot → Unitree G1** loads the 29-DOF model with rigid hands. The first selection fetches about 19 MiB of verified assets, which subsequent sessions reuse. The pelvis is free as authored. An unsupported G1 falls under gravity during playback. To inspect the articulated body with its pelvis mounted, select it, choose **Base → Fixed**, then **Apply changes** before playing. The catalog entry includes the model and its actuators; walking requires a balance controller.
 

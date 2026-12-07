@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import Combine
 import Foundation
 import Scene
 import Solver
@@ -8,7 +9,7 @@ import SteelViewer
 import SwiftUI
 
 /// Targets are set on the main thread and sampled between simulation frames.
-final class RobotJointControls: Controller {
+final class RobotJointControls: Controller, ObservableObject {
     struct Joint: Identifiable {
         let id: Int  // Compiled dof, unique across all instances in the editor's world.
         let robot: String
@@ -17,7 +18,9 @@ final class RobotJointControls: Controller {
         let angular: Bool
     }
 
+    let objectWillChange = ObservableObjectPublisher()
     let joints: [Joint]
+    private let initialTargets: [Int: Double]
     private let lock = NSLock()
     private var targets: [Int: Double]
 
@@ -52,13 +55,21 @@ final class RobotJointControls: Controller {
             }
         }
         self.joints = joints
+        initialTargets = targets
         self.targets = targets
+    }
+
+    func prepare(for layout: ControlLayout) {
+        lock.withLock { targets = initialTargets }
+        // The simulation runner may reset off the main thread, including while paused.
+        DispatchQueue.main.async { self.objectWillChange.send() }
     }
 
     func target(_ joint: Joint) -> Double { lock.withLock { targets[joint.id]! } }
 
-    func set(_ value: Double, for joint: Joint) {
+    @MainActor func set(_ value: Double, for joint: Joint) {
         guard value.isFinite else { return }
+        objectWillChange.send()
         lock.withLock { targets[joint.id] = min(max(value, joint.range.lowerBound), joint.range.upperBound) }
     }
 
@@ -90,17 +101,11 @@ struct RobotJointPanel: View {
 }
 
 private struct JointSlider: View {
-    let controls: RobotJointControls
+    @ObservedObject var controls: RobotJointControls
     let joint: RobotJointControls.Joint
-    @ViewState private var value: Double
-
-    init(controls: RobotJointControls, joint: RobotJointControls.Joint) {
-        self.controls = controls
-        self.joint = joint
-        _value = ViewState(initialValue: controls.target(joint))
-    }
 
     var body: some View {
+        let value = controls.target(joint)
         VStack(alignment: .leading, spacing: 2) {
             HStack {
                 Text(joint.name.replacingOccurrences(of: "_", with: " ")).lineLimit(1)
@@ -110,11 +115,8 @@ private struct JointSlider: View {
             }.font(.caption)
             Slider(
                 value: Binding(
-                    get: { value },
-                    set: {
-                        value = $0
-                        controls.set($0, for: joint)
-                    }), in: joint.range
+                    get: { controls.target(joint) },
+                    set: { controls.set($0, for: joint) }), in: joint.range
             )
             .accessibilityLabel(joint.name)
         }
