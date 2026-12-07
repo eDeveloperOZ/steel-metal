@@ -16,6 +16,33 @@ final class EditorSceneFolderTests: XCTestCase {
         return directory
     }
 
+    @MainActor
+    func testSaveStatusFollowsTheAuthoredSceneAndSuccessfulWrites() async throws {
+        let directory = try temporaryDirectory()
+        let folder = directory.appendingPathComponent("My scene")
+        let editor = try SceneEditor()
+        XCTAssertEqual(editor.saveStatus, .untitled)
+        try editor.addObject(EditorCatalog.cube)
+        XCTAssertEqual(editor.saveStatus, .modified)
+        try await editor.saveScene(to: folder)
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+        try editor.togglePreview()
+        try editor.togglePreview()
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+        try editor.addObject(EditorCatalog.cube)
+        do {
+            try await editor.saveScene(to: folder)
+            XCTFail("An existing folder must not be overwritten")
+        } catch {
+            XCTAssertEqual(editor.saveStatus, .modified)
+        }
+        try editor.openScene(EditorScene.load(from: folder), from: folder)
+        XCTAssertEqual(editor.saveStatus, .saved(folder))
+        XCTAssertEqual(editor.scene.entities.count, 1)
+        try editor.newScene()
+        XCTAssertEqual(editor.saveStatus, .untitled)
+    }
+
     func testRelocatedSceneRetainsEditableInstancesAndSharedGeometry() throws {
         let directory = try temporaryDirectory()
         let original = directory.appendingPathComponent("original")

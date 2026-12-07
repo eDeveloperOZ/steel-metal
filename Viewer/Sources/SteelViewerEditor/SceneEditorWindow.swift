@@ -84,7 +84,7 @@ struct EditorView: View {
                             .accessibilityLabel("Scene items")
                             .listStyle(.sidebar)
                             .onDeleteCommand(perform: deleteSelection)
-                            if let id = editor.selectedID, editor.scene.entity(id)?.kind != .table {
+                            if editor.selectedID != nil {
                                 Divider()
                                 SelectionInspector(editor: editor).padding(10)
                             }
@@ -108,6 +108,14 @@ struct EditorView: View {
                         }
                     }
                 }
+            }
+            switch editor.saveStatus {
+            case .untitled: EmptyView()
+            case .modified:
+                statusLabel("Unsaved changes", icon: "circle.fill")
+            case .saved(let folder):
+                statusLabel("Saved · " + folder.lastPathComponent, icon: "checkmark.circle")
+                    .help(folder.path)
             }
         }
         .frame(minWidth: 790, minHeight: 480)
@@ -135,6 +143,13 @@ struct EditorView: View {
         } message: {
             Text(editor.error ?? "")
         }
+    }
+
+    private func statusLabel(_ text: String, icon: String) -> some View {
+        Label(text, systemImage: icon)
+            .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 10).padding(.vertical, 4)
     }
 
     private func attempt(_ operation: () throws -> Void) {
@@ -170,10 +185,7 @@ struct EditorView: View {
         panel.nameFieldStringValue = "Untitled Scene"
         panel.canCreateDirectories = true
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        let authored = editor.scene
-        perform("Saving scene…") {
-            try await Task.detached(priority: .userInitiated) { try authored.save(to: url) }.value
-        }
+        perform("Saving scene…") { try await editor.saveScene(to: url) }
     }
 
     private func openScene() {
@@ -193,7 +205,7 @@ struct EditorView: View {
         perform("Opening scene…") {
             let loaded = try await Task.detached(priority: .userInitiated) { try EditorScene.load(from: url) }.value
             try Task.checkCancellation()
-            try editor.openScene(loaded)
+            try editor.openScene(loaded, from: url)
         }
     }
 
