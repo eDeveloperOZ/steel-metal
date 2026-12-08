@@ -265,7 +265,7 @@ private struct FolderGeometry {
 
     mutating func shape(_ s: SceneDescription.Shape) throws -> SceneShape {
         var shape = SceneShape(
-            label: s.name, color: s.color.map(SceneFolderWriter.vector), visible: s.visible,
+            label: s.name, object: s.object, color: s.color.map(SceneFolderWriter.vector), visible: s.visible,
             body: s.body ?? -1, xf: SceneFolderWriter.transform(s.pose), type: SceneGeoType.convexMesh.rawValue,
             mu: s.material.friction, gap: s.gap, margin: s.surfaceMargin, adhesion: s.adhesion,
             restitution: s.material.restitution, muTorsional: s.material.torsionalFriction,
@@ -300,7 +300,7 @@ private struct FolderGeometry {
 
     mutating func visual(_ v: SceneDescription.Visual) throws -> SceneVisual {
         var visual = SceneVisual(
-            label: v.name, body: v.body ?? -1, xf: SceneFolderWriter.transform(v.pose),
+            label: v.name, object: v.object, body: v.body ?? -1, xf: SceneFolderWriter.transform(v.pose),
             color: SceneFolderWriter.vector(v.color))
         switch v.geometry {
         case .mesh(let mesh):

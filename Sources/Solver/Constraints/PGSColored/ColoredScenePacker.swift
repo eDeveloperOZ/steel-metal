@@ -217,6 +217,9 @@ public enum ColoredScenePacker {
             throw ColoredSceneError.unsupported("disabling an articulation tree joint")
         }
         if let reason = options.contactPreparationError { throw ColoredSceneError.unsupported(reason) }
+        guard !options.observables.contains(.bodyParentForce) else {
+            throw ColoredSceneError.unsupported("body_parent_f; use the serial solver")
+        }
         let bodyCount = input.bodies.count, jointCount = joints.count
         let substeps = input.substeps, iterations = input.iterations
         guard substeps <= Capacity.substeps else {
@@ -490,7 +493,7 @@ public enum ColoredScenePacker {
         if let cap = options.speculativeContactGapMax, !cap.isFinite || cap < 0 {
             throw ColoredSolverError.scene("speculative_contact_gap_max must be finite and nonnegative")
         }
-        let shapeTable = reserve("SF_SHAPE", shapeCount * 7, in: &floatOffsets)
+        let shapeTable = reserve("SF_SHAPE", shapeCount * ColoredPackedScene.shapeStride, in: &floatOffsets)
         let hullBoundsTable = reserve("SF_HAABB", hullCount * 2, in: &floatOffsets)
         var hullDiagonals = [Double](repeating: 0, count: hullCount)
         let vertexTable = reserve("SF_VERTS", vertexTotal, in: &floatOffsets)
@@ -767,7 +770,7 @@ public enum ColoredScenePacker {
         }
         var boundedShapes: [(hull: Int, gap: Double)] = []
         for (i, shape) in shapes.enumerated() {
-            let o = (shapeTable + i * 7) * 4
+            let o = (shapeTable + i * ColoredPackedScene.shapeStride) * 4
             if checksGlobal && shape.body >= 0 && hasResponseDOFs(shape.body) {
                 let b = shape.body, a = bodyArticulation[b]
                 let responds = !isKinematic(b) && (a < 0 || links[bodyLink[b]].movable)
@@ -1335,6 +1338,10 @@ public enum ColoredScenePacker {
                 throw ColoredSceneError.unsupported("an authored loop was not assigned a packed constraint")
             }
             return location
+        }
+        for (i, shape) in shapes.enumerated() where shape.group != 0 {
+            let owner = ContactObject(body: shape.body, object: shape.object, shapeIndex: shape.sourceIndex ?? i)!
+            packed.frictionEntries[owner, default: []].append(.init(index: i, original: Float(shape.friction)))
         }
         packed.jointLayout.coordinate = (0..<coordinateStart[jointCount]).map { packedCoordinate[$0] ?? -1 }
         packed.jointLayout.dof = (0..<dofStart[jointCount]).map { packedDof[$0] ?? -1 }

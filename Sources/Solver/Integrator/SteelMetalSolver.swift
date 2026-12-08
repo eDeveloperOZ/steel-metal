@@ -107,6 +107,10 @@ public final class SteelMetalSolver {
     private let compiledCoupledFrictionMode: UInt32
     public let observables: SteelObservables
     var bObservationTime: MTLBuffer?
+    /// `.bodyParentForce` only: the published wrenches, six floats per body (shared), and
+    /// six float4 per body that steel_dynamics fills for steel_parent_wrenches.
+    var bBodyParentForce, bParentWrenchBodies: MTLBuffer?
+    let parentWrenches: MTLComputePipelineState?
     private var observationLibrary: (() throws -> MTLLibrary)?
     private var tapeRowBytes = 0
     var hasObservedRows: Bool { !observables.isEmpty || observationLibrary == nil }
@@ -788,6 +792,7 @@ public final class SteelMetalSolver {
         updateSleep = try pipeline("steel_update_sleep")
         publishPrescribedMotion = model.kinematicRotations.isEmpty ? nil : try pipeline("steel_publish_prescribed_motion")
         dynamics = try pipeline("steel_dynamics")
+        parentWrenches = observables.contains(.bodyParentForce) ? try pipeline("steel_parent_wrenches") : nil
         groupedMassFactor = groupedArticulations.isEmpty ? nil : try MassFactorDispatch(
             pipeline: pipeline(sparseMassPlan == nil ? "steel_group_mass_factor" : "steel_sparse_mass_factor"),
             count: groupedArticulations.count, sparseWarps: sparseMassPlan?.warpsPerGroup ?? 0)
@@ -1280,6 +1285,10 @@ public final class SteelMetalSolver {
         let linkWords = compounds ? Self.compoundLinkWords(rows: rowsTotal) : 0
         bRowBlockMeta = makeZeros(count: rowsTotal * 8 + linkWords + observationWords, stride: 4)
         bObservationTime = observables.isEmpty ? nil : makeZeros(count: model.worldCount, stride: 4)
+        if parentWrenches != nil {
+            bBodyParentForce = makeZeros(count: model.bodyCount * 6, stride: 4)
+            bParentWrenchBodies = makeZeros(count: model.bodyCount * 6, stride: 16)
+        }
         // Allocated below for the propagation response only.
         bRowBodies = makeZeros(count: 1, stride: 8)
         bWarmStore = makeZeros(
@@ -1417,6 +1426,7 @@ public final class SteelMetalSolver {
             + "#define STEEL_PRESCALE_JOINT_VELOCITIES \(hasVelocityLimits ? 1 : 0)\n"
             + "#define STEEL_DRIVE_VELOCITY_LIMITS \(hasLimitedDrive ? 1 : 0)\n"
             + "#define STEEL_PREDICT_CONTACTS \(predictsContacts ? 1 : 0)\n"
+            + "#define STEEL_PARENT_WRENCH \(observables.contains(.bodyParentForce) ? 1 : 0)\n"
             + "#define STEEL_COMPOUND_PATCH \(hasCompoundPatches ? 1 : 0)\n"
             + "#define STEEL_SHAPE_ANGULAR \(hasShapeAngularFriction ? 1 : 0)\n"
             + "#define STEEL_ARTICULATED_TORSION \(hasArticulatedTorsion ? 1 : 0)\n"
@@ -1624,6 +1634,7 @@ public final class SteelMetalSolver {
         state.preconditionLayout(for: model)
         invalidateMassMatrix()
         invalidateObservations(worlds: 0..<model.worldCount)
+        clearBodyParentForces(worlds: 0..<model.worldCount)
         if resetSolverHistory { resetHistory() }
         func copy(
             _ data: [Float], to buffer: MTLBuffer,
@@ -1652,6 +1663,7 @@ public final class SteelMetalSolver {
     /// without recompiling the model or reallocating Metal resources.
     public func resetHistory() {
         invalidateObservations(worlds: 0..<model.worldCount)
+        clearBodyParentForces(worlds: 0..<model.worldCount)
         linkedFlow?.reset()
         invalidateMassMatrix()
         for buffer in [
@@ -2464,7 +2476,8 @@ public final class SteelMetalSolver {
             enc = try encodeStep(
                 enc, dt: dt,
                 refreshMass: needsMassRefresh(dt: dt),
-                contactInterval: interval, reusesContacts: step % interval != 0, contacts: contacts)
+                contactInterval: interval, reusesContacts: step % interval != 0,
+                publishesParentWrenches: step == steps - 1, contacts: contacts)
             if SteelGPUDebugLabels.enabled { enc.popDebugGroup() }
             massFactorTimeStep = dt
             stepCounter += 1
@@ -2638,7 +2651,18 @@ public final class SteelMetalSolver {
     }
 
     var stepCounter = 0
-    var massFactorTimeStep: Float?
+    var pendingMassWorlds = Set<Int>()
+    var massFactorTimeStep: Float? {
+        didSet {
+            if !pendingMassWorlds.isEmpty { pendingMassWorlds.removeAll(keepingCapacity: true) }
+        }
+    }
+
+    func invalidateMassMatrix(worlds: Set<Int>) {
+        guard massFactorTimeStep != nil, !worlds.isEmpty else { return }
+        pendingMassWorlds.formUnion(worlds)
+        if pendingMassWorlds.count == model.worldCount { invalidateMassMatrix() }
+    }
 
     /// Allocate the reuse anchors of the staged contacts (once).
     /// Room for a host stream of `externalPairCapacity` pairs, made when the first one arrives.
@@ -2682,6 +2706,14 @@ public final class SteelMetalSolver {
         massFactorTimeStep = nil
     }
 
+    private func massRefreshOrder(_ ids: [UInt32]) throws -> MTLBuffer {
+        let bytes = ids.count * MemoryLayout<UInt32>.stride
+        guard let buffer = device.makeBuffer(bytes: ids, length: bytes, options: .storageModeShared) else {
+            throw SteelMetalRunError.scratchAllocationFailed(name: "partial mass refresh order", bytes: bytes)
+        }
+        return buffer
+    }
+
     func needsMassRefresh(dt: Float) -> Bool {
         massFactorTimeStep != dt
             || stepCounter % max(options.massMatrixInterval, 1) == 0
@@ -2696,6 +2728,7 @@ public final class SteelMetalSolver {
         contactInterval: Int = 1,
         reusesContacts: Bool = false,
         posesPublished: Bool = false,
+        publishesParentWrenches: Bool = true,
         contacts contactSource: SteelStepContacts = .primitives
     ) throws
         -> MTLComputeCommandEncoder
@@ -2745,8 +2778,9 @@ public final class SteelMetalSolver {
             dt: dt, velocityPass: true,
             pairCount: activePairCount)
         let massFactor = contactProbeBatch?.nominalMassFactor ?? groupedMassFactor
-        let runGroupFactor = refreshMass && (massFactor?.count ?? 0) > 0
-        p.refreshMass = runGroupFactor ? 2 : (refreshMass ? 1 : 0)
+        let partialRefresh = !refreshMass && !pendingMassWorlds.isEmpty
+        let runGroupFactor = (refreshMass || partialRefresh) && (massFactor?.count ?? 0) > 0
+        p.refreshMass = runGroupFactor ? 2 : (refreshMass || partialRefresh ? 1 : 0)
         pVel.refreshMass = p.refreshMass
         let compound = useExternalContacts && p.newtonFriction == 2 ? compoundPatches : nil
         if compound != nil {
@@ -2848,27 +2882,54 @@ public final class SteelMetalSolver {
         enc.setBuffer(M("bodyRadius"), offset: 0, index: 21)
         enc.setBuffer(bBodySpeed, offset: 0, index: 22)
         enc.setBuffer(bClosureMotion, offset: 0, index: 20)
-        enc.setBuffer(contactProbeBatch?.articulationOrder ?? M("articulationOrder"), offset: 0, index: 24)
+        var order = contactProbeBatch?.articulationOrder ?? M("articulationOrder")
         if let bObservationTime {
             enc.setBuffer(bObservationTime, offset: 0, index: 25)
         }
         enc.setBuffer(M("artWorld"), offset: 0, index: 26)
         enc.setBuffer(M("worldGravity"), offset: 0, index: 27)
         if let scratch = bModel["largeDynamicsScratch"] { enc.setBuffer(scratch, offset: 0, index: 28) }
+        if let bParentWrenchBodies { enc.setBuffer(bParentWrenchBodies, offset: 0, index: 29) }
         let dynamicsCount = contactProbeBatch?.nominalArticulations ?? model.articulationCount
-        dispatch(enc, dynamics, threads: dynamicsCount, threadgroup: dynamicsSingleThreadgroup ? 1 : 0)
-        if runGroupFactor, let massFactor {
-            enc.setBuffer(M("groupedMassFactorArticulations"), offset: 0, index: 24)
+        var reused = 0
+        var groupedOrder = runGroupFactor ? bModel["groupedMassFactorArticulations"] : nil
+        var groupedCount = massFactor?.count ?? 0
+        if partialRefresh {
+            // Keep each dispatch uniform. The ordinary cadence uses the original order and kernels.
+            let ids = UnsafeBufferPointer(start: order.contents().assumingMemoryBound(to: UInt32.self), count: dynamicsCount)
+            func needsFactor(_ art: UInt32) -> Bool { pendingMassWorlds.contains(Int(model.articulationWorld[Int(art)])) }
+            let clean = ids.filter { !needsFactor($0) }
+            reused = clean.count
+            order = try massRefreshOrder(clean + ids.filter(needsFactor))
+            if let original = groupedOrder, groupedCount > 0 {
+                let grouped = UnsafeBufferPointer(start: original.contents().assumingMemoryBound(to: UInt32.self),
+                                                  count: groupedCount).filter(needsFactor)
+                groupedCount = grouped.count
+                if !grouped.isEmpty { groupedOrder = try massRefreshOrder(grouped) }
+            }
+            var reuse = p
+            reuse.refreshMass = 0
+            enc.setBytes(&reuse, length: MemoryLayout<Params>.stride, index: 0)
+            enc.setBuffer(order, offset: 0, index: 24)
+            dispatch(enc, dynamics, threads: reused, threadgroup: dynamicsSingleThreadgroup ? 1 : 0)
+            bindPositionParameters()
+        }
+        if reused < dynamicsCount {
+            enc.setBuffer(order, offset: reused * MemoryLayout<UInt32>.stride, index: 24)
+            dispatch(enc, dynamics, threads: dynamicsCount - reused, threadgroup: dynamicsSingleThreadgroup ? 1 : 0)
+        }
+        if runGroupFactor, groupedCount > 0, let massFactor {
+            enc.setBuffer(groupedOrder, offset: 0, index: 24)
             enc.setComputePipelineState(massFactor.pipeline)
             if massFactor.sparseWarps > 0 {
-                var groupCount = UInt32(massFactor.count)
+                var groupCount = UInt32(groupedCount)
                 enc.setBuffer(M("sparseMassPlan"), offset: 0, index: 29)
                 enc.setBytes(&groupCount, length: MemoryLayout<UInt32>.stride, index: 30)
-                let groups = (massFactor.count + massFactor.sparseWarps - 1) / massFactor.sparseWarps
+                let groups = (groupedCount + massFactor.sparseWarps - 1) / massFactor.sparseWarps
                 enc.dispatchThreadgroups(MTLSize(width: groups, height: 1, depth: 1),
                     threadsPerThreadgroup: MTLSize(width: massFactor.sparseWarps * 32, height: 1, depth: 1))
             } else {
-                enc.dispatchThreadgroups(MTLSize(width: massFactor.count, height: 1, depth: 1),
+                enc.dispatchThreadgroups(MTLSize(width: groupedCount, height: 1, depth: 1),
                     threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1))
             }
         }
@@ -3508,6 +3569,22 @@ public final class SteelMetalSolver {
             encodeIntegrate(
                 positionVelocity: bVOut,
                 finalVelocity: bVOut)
+        }
+        // Only the run's last substep publishes, unless sleeping can freeze an articulation on an
+        // earlier one: a sleeping articulation keeps the wrenches of its last awake substep.
+        if publishesParentWrenches || options.sleepEnabled, let parentWrenches, let bParentWrenchBodies,
+            let bBodyParentForce
+        {
+            // Newton's post-solve parent wrenches, while joint S, qdWork and the poses still
+            // describe the start of this substep.
+            bindPositionParameters()
+            let buffers = [
+                M("artJointStart"), M("jointParent"), M("jointChild"), M("jointQdStart"), bJointS, bQdWork, bVOut,
+                M("bodyInertia"), bArtOrigin, M("artWorld"), M("jointArticulation"), bRowCount, bRowType, bRowLambda,
+                bRowBlockMeta, bArtAsleep, bParentWrenchBodies, bBodyParentForce,
+            ]
+            for (index, buffer) in buffers.enumerated() { enc.setBuffer(buffer, offset: 0, index: index + 1) }
+            dispatch(enc, parentWrenches, threads: model.articulationCount)
         }
         recordingTape?.collectLoad(enc, positionVelocity: needsVelocitySolve ? bVSnap : bVOut)
         if debugGroups { enc.popDebugGroup() }

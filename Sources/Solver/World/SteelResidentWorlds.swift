@@ -132,13 +132,16 @@ public final class SteelResidentSnapshot {
     let owner: ObjectIdentifier
     let buffers: [MTLBuffer]
     let failed: [Bool]
+    let pendingMassRows: Set<Int>
 
-    init(worlds: [Int], step: Int, time: Double, owner: ObjectIdentifier, buffers: [MTLBuffer], failed: [Bool]) {
+    init(worlds: [Int], step: Int, time: Double, owner: ObjectIdentifier, buffers: [MTLBuffer], failed: [Bool],
+         pendingMassRows: Set<Int>) {
         self.worlds = worlds
         self.step = step
         self.time = time
         self.owner = owner
         self.buffers = buffers
+        self.pendingMassRows = pendingMassRows
         self.failed = failed
     }
 
@@ -304,6 +307,14 @@ final class SteelResidentWorldOps {
         if let clock = solver.bObservationTime {
             clearList.append(S(name: "force observations", buffer: clock, base: 0, stride: 1, width: 1))
         }
+        // body_parent_f describes a world's last substep: a reset or state write zeroes it, and
+        // branching, snapshots and restores carry it with the state it belongs to.
+        var outputs: [S] = []
+        if let wrenches = solver.bBodyParentForce {
+            let width = model.bodyCount / worlds * 6
+            outputs.append(S(name: "parent wrenches", buffer: wrenches, base: 0, stride: width, width: width))
+        }
+        clearList += outputs
         history = clearList.filter { $0.width > 0 }
 
         var broken = rearm
@@ -337,7 +348,8 @@ final class SteelResidentWorldOps {
                     width: pairs * SteelMetalSolver.slotsPerPair * 2),
             ]
         }
-        carried = (newtonHistory + [warmPairs, warmClosures, anchors, rowLambda, positionLambda] + sleeping + linked + extra)
+        carried = (newtonHistory + [warmPairs, warmClosures, anchors, rowLambda, positionLambda] + sleeping + linked + extra
+            + outputs)
             .filter { $0.width > 0 }
 
         var starts: [UInt32] = []
