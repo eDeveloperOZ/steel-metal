@@ -47,6 +47,8 @@ final class SceneFolderWriterTests: XCTestCase {
         original.joints[hinge].dofs[0].upper = 1.25
         original.actuators = [.init(name: "servo", joint: hinge, kind: .position, controlRange: -0.8...0.8)]
         original.camera = .init(eye: SIMD3(2, 3, 4), target: SIMD3(0, 0, 1))
+        for i in original.shapes.indices where original.shapes[i].body != nil { original.shapes[i].object = "desk" }
+        for i in original.visuals.indices { original.visuals[i].object = "desk" }
         let saved = root.appendingPathComponent("saved")
         try SceneFolderWriter.write(original, to: saved)
         let moved = elsewhere.appendingPathComponent("renamed")
@@ -73,6 +75,8 @@ final class SceneFolderWriterTests: XCTestCase {
         XCTAssertEqual(restored.shapes.map(\.geometry), original.shapes.map(\.geometry))
         XCTAssertEqual(restored.shapes.map(\.body), original.shapes.map(\.body))
         XCTAssertEqual(restored.shapes.map(\.visible), original.shapes.map(\.visible))
+        XCTAssertEqual(restored.shapes.map(\.object), original.shapes.map(\.object))
+        XCTAssertEqual(restored.visuals.map(\.object), original.visuals.map(\.object))
         XCTAssertEqual(restored.visuals.map(\.name), original.visuals.map(\.name))
         XCTAssertEqual(restored.visuals.map(\.color), original.visuals.map(\.color))
         func mesh(_ scene: SceneDescription) throws -> TriangleMesh {

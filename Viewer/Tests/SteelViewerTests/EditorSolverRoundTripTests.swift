@@ -22,9 +22,10 @@ final class EditorSolverRoundTripTests: XCTestCase {
         firstModel.solver.options.frictionAnchorBeta = 0.33
         firstModel.solver.options.sleepSteps = 13
         firstModel.solver.options.sleepQuietTime = 0.2
-        secondModel.solver = .init(options: .newtonSteel, articulatedContactResponse: .propagation)
+        secondModel.solver = .init(options: SteelOptions(), articulatedContactResponse: .propagation)
         secondModel.solver.options.constraintFamilies = .init(articulation: 7, freeBody: 9, propagation: 8)
         secondModel.solver.options.observables = [.contactForce]
+        secondModel.solver.options.pinchBlocks = true
         var scene = EditorScene()
         scene.addTable()
         let first = scene.addRobot(firstModel)
@@ -49,7 +50,7 @@ final class EditorSolverRoundTripTests: XCTestCase {
         let next = opened.description.solver
         XCTAssertEqual(next.options.constraintFamilies, secondModel.solver.options.constraintFamilies)
         XCTAssertEqual(next.options.observables, [.contactForce])
-        XCTAssertEqual(next.options.integrator, .semiImplicitEuler)
+        XCTAssertTrue(next.options.pinchBlocks)
         XCTAssertEqual(next.articulatedContactResponse, .propagation)
     }
 
@@ -59,8 +60,10 @@ final class EditorSolverRoundTripTests: XCTestCase {
         let baseOnly = folder()
         try scene.save(to: baseOnly)
         let noRobot = try EditorScene.load(from: baseOnly)
-        XCTAssertEqual(noRobot.description.solver.options.integrator, scene.description.solver.options.integrator)
-        scene.addRobot(.editorBox(half: SIMD3(repeating: 0.01)))
+        XCTAssertEqual(noRobot.description.solver.options.iterations, SceneDescription.Solver.defaultOptions.iterations)
+        var model = SceneDescription.editorBox(half: SIMD3(repeating: 0.01))
+        model.solver.options.jointLimitActivationGap = 0.125
+        scene.addRobot(model)
         let url = folder()
         try scene.save(to: url)
         let file = url.appendingPathComponent("editor.json")
@@ -71,7 +74,7 @@ final class EditorSolverRoundTripTests: XCTestCase {
         doc["entities"] = instances
         try JSONSerialization.data(withJSONObject: doc).write(to: file)
         let legacy = try EditorScene.load(from: url)
-        XCTAssertEqual(legacy.description.solver.options.integrator, .semiImplicitEuler)
+        XCTAssertEqual(legacy.description.solver.options.jointLimitActivationGap, 0.125)
         XCTAssertEqual(legacy.description.solver.options.impactModel, .steelBias)
     }
 
@@ -81,13 +84,22 @@ final class EditorSolverRoundTripTests: XCTestCase {
         var raw = try XCTUnwrap(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
         var options = try XCTUnwrap(raw["options"] as? [String: Any])
         options.removeValue(forKey: "contactWarmStart")
+        options.removeValue(forKey: "pinchBlocks")
+        options["integrator"] = "semiImplicitEuler"
         raw["options"] = options
         let data = try JSONSerialization.data(withJSONObject: raw)
         let restored = try JSONDecoder().decode(EditorSolverSettings.self, from: data).value
         XCTAssertEqual(restored.solveMode, .colored)
         XCTAssertEqual(restored.articulatedContactResponse, .propagation)
         XCTAssertEqual(restored.options.contactWarmStart, original.options.contactWarmStart)
-        XCTAssertEqual(restored.options.jointLimitActivationGap, .infinity)
+        XCTAssertEqual(restored.options.pinchBlocks, original.options.pinchBlocks)
+        XCTAssertEqual(restored.options.jointLimitActivationGap, original.options.jointLimitActivationGap)
+        XCTAssertEqual(restored.options.contactGapGate, .infinity)
+        options["integrator"] = "kineticFlows"
+        raw["options"] = options
+        let unsupported = try JSONSerialization.data(withJSONObject: raw)
+        XCTAssertThrowsError(try JSONDecoder().decode(EditorSolverSettings.self, from: unsupported))
+        options.removeValue(forKey: "integrator")
         var bad = original
         bad.options.contactRegularization = .nan
         XCTAssertThrowsError(try JSONEncoder().encode(EditorSolverSettings(value: bad)))
@@ -112,7 +124,7 @@ final class EditorSolverRoundTripTests: XCTestCase {
         try authored.save(to: url)
         let reopened = try EditorScene.load(from: url)
         let expected = authored.description, actual = reopened.description
-        XCTAssertEqual(actual.solver.options.integrator, expected.solver.options.integrator)
+        XCTAssertEqual(actual.solver.options.jointLimitActivationGap, expected.solver.options.jointLimitActivationGap)
         XCTAssertEqual(actual.solver.options.impactModel, expected.solver.options.impactModel)
         XCTAssertEqual(actual.solver.options.frictionModel, expected.solver.options.frictionModel)
         XCTAssertEqual(actual.solver.solveMode, expected.solver.solveMode)

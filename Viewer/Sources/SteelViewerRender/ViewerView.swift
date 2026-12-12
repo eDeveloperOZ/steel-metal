@@ -12,17 +12,18 @@ package typealias ViewState<Value> = SwiftUI.State<Value>
 public struct ViewerView: View {
     @ObservedObject var model: PlayerModel
     let onMenu: (() -> Void)?
-    @ViewState private var showsSettings = false
+    @ObservedObject private var viewerStage: ViewerStage
 
     public init(model: PlayerModel, onMenu: (() -> Void)? = nil) {
         self.model = model
+        self.viewerStage = model.stage
         self.onMenu = onMenu
     }
 
     public var body: some View {
         HStack(spacing: 0) {
             stage
-            if showsSettings, let panel = model.stage.settingsPanel {
+            if viewerStage.showsSettings, let panel = model.stage.settingsPanel {
                 Divider()
                 panel()
             }
@@ -41,7 +42,7 @@ public struct ViewerView: View {
                     Spacer()
                     if model.stage.settingsPanel != nil {
                         Button {
-                            showsSettings.toggle()
+                            viewerStage.showsSettings.toggle()
                         } label: {
                             Image(systemName: "slider.horizontal.3")
                         }

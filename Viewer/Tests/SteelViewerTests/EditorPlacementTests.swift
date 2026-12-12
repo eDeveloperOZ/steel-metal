@@ -1,12 +1,50 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
 // SPDX-License-Identifier: Apache-2.0
 
-import Foundation
+import AppKit
 import SteelViewer
 @testable import SteelViewerEditor
+@testable import SteelViewerRender
 import XCTest
 
 final class EditorPlacementTests: XCTestCase {
+    @MainActor
+    func testEditorClickAndDragDoNotTriggerViewerInspection() async throws {
+        let editor = try SceneEditor()
+        let view = OrbitMTKView(stage: editor.stage)
+        view.setFrameSize(CGSize(width: 320, height: 200))
+        var inspections: [Bool] = []
+        editor.stage.objectClicked = { _, doubleClick in inspections.append(doubleClick) }
+        var clicks = 0
+        view.onClick = { _ in clicks += 1 }
+
+        func event(_ type: NSEvent.EventType, x: CGFloat, count: Int = 1) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: CGPoint(x: x, y: 100), modifierFlags: [], timestamp: 0,
+                    windowNumber: 0, context: nil, eventNumber: 0, clickCount: count, pressure: 1))
+        }
+        view.mouseDown(with: try event(.leftMouseDown, x: 160))
+        view.mouseUp(with: try event(.leftMouseUp, x: 161))
+        XCTAssertEqual(clicks, 1)
+
+        let camera = OrbitCamera(renderer: editor.stage.renderer)
+        view.mouseDown(with: try event(.leftMouseDown, x: 160))
+        view.mouseDragged(with: try event(.leftMouseDragged, x: 180))
+        view.mouseUp(with: try event(.leftMouseUp, x: 180))
+        XCTAssertNotEqual(OrbitCamera(renderer: editor.stage.renderer), camera)
+        XCTAssertEqual(clicks, 1)
+        XCTAssertTrue(inspections.isEmpty)
+
+        view.onClick = nil
+        for count in 1...2 {
+            view.mouseDown(with: try event(.leftMouseDown, x: 160, count: count))
+            view.mouseUp(with: try event(.leftMouseUp, x: 160, count: count))
+        }
+        XCTAssertEqual(inspections, [false, true])
+        XCTAssertEqual(clicks, 1)
+    }
+
     func testClickSelectionCancellationAndPlacement() async throws {
         try await MainActor.run {
             let editor = try SceneEditor()

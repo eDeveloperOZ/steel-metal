@@ -12,6 +12,21 @@ Use `mjcf` or `usd` for MJCF and USDA files, `scene` for a Newton or [steel-webg
 
 Space pauses or resumes playback. Right arrow advances one frame, R resets the scene, C resets the camera, and S opens settings. Drag empty space to orbit or a movable body to pull it.
 
+For either a window or headless capture, `--geometry auto|visual|collision` selects the initial view.
+Under **Rendering**, **Show collision shapes** displays the enabled colliders in their body or
+world frames. The switch starts on when an attachment has multiple convex mesh colliders.
+Each convex piece has a stable color and uses the collision hull’s vertices and triangles.
+Switching between display modes preserves the simulation clock, mouse spring and camera.
+
+Double-click a part or the ground to select it and open **Object Properties** at the top of the
+settings side panel. A single click on empty space or the floor clears the selection. Dragging
+still pulls a body or moves the camera. In single-world Colored simulations, adjust the selected
+object’s **Friction** slider or type a coefficient and press Return. Changes take effect at the
+next contact update and survive a simulation reset. The reset arrow beside the field restores
+each collider’s authored friction. The scene's friction combination rule still applies at each contact.
+For world-fixed compounds in a scene folder, give the colliders and their visual meshes the
+same `object` string. Body-attached colliders are grouped automatically.
+
 ## Scene editor
 
 Double-click **New Scene.command** at the top of the cloned repository in Finder. From Terminal, run the same launcher from the repository root:
@@ -27,7 +42,7 @@ The editor starts on an empty checkerboard. Choose **Add Object → Table**, **A
 - **Place an item.** Click the cube or a link of the robot, then click a surface to place the instance. Clicking it again clears the selection. Drag to orbit and scroll to zoom. To put the cube under the table, click the visible floor between the legs. If the top hides the destination, select the cube, enable **Place on floor through objects**, and click between the legs. A box must clear the legs and underside.
 - **Adjust an item.** Select a box or robot in the scene or in the list. Enter X, Y and Z in metres and rotations in degrees. A box's Z position is its bottom height. The box also has three editable dimensions. Choose **Fixed** to anchor the base or **Free** to let it move in the simulation. Click **Apply changes**.
 - **Play and restore.** **Play** starts the simulation. **Return to Edit** restores the authored poses, including after dragging an item during playback. **Delete** or the Delete key removes the selected instance. Several copies of a robot or object can coexist.
-- **Save and reopen.** **Save As…** (⇧⌘S) writes the authored state to a new folder. **Open…** (⌘O) restores the editable instances from that folder. Move or share the whole folder. The standard viewer can also play its `scene.json` and `scene.bin` with `steel-viewer scene path/to/folder`. The editor adds `editor.json` and per-instance metadata for imported models. Reopening restores each model’s authored solver settings, including its integrator, impact and friction modes. Older editor folders use the settings in the Newton scene. **New Scene** (⌘N) starts over on an empty floor after confirmation.
+- **Save and reopen.** **Save As…** (⇧⌘S) writes the authored state to a new folder. **Open…** (⌘O) restores the editable instances from that folder. Move or share the whole folder. The standard viewer can also play its `scene.json` and `scene.bin` with `steel-viewer scene path/to/folder`. The editor adds `editor.json` and per-instance metadata for imported models. Reopening restores each model’s authored solver settings, including impact and friction modes. If the editor manifest has no solver snapshot, the settings come from the saved scene folder. Scenes that used kinetic flows cannot reproduce that integration method and must be re-imported. **New Scene** (⌘N) starts over on an empty floor after confirmation.
 
 Choose **Add Robot → Import MJCF…** for a fixed-base robot. Keep its XML file and meshes in their expected relative locations. Imported robots appear in the menu for the session. To offer a local robot directly in the menu, pass its XML path after `edit`:
 

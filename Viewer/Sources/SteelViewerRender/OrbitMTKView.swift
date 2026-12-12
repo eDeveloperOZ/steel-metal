@@ -5,8 +5,8 @@ import AppKit
 import MetalKit
 
 /// The Metal view of the window: the renderer draws into it, and pointer input moves the camera or
-/// pulls bodies, as in the WebGPU viewer. A left press on a body the mouse spring may pull grabs it
-/// (whatever the modifiers) and dragging pulls it; scrolling or pinching while pulling moves the
+/// pulls bodies. A double-click inspects a part when the stage provides an inspector. A left
+/// drag on a pullable body engages the mouse spring. Scrolling or pinching while pulling moves the
 /// drag plane nearer or farther, and the camera stays put until the button is released. Otherwise
 /// the camera follows `CameraGesture` (left rotates, right pans, middle dollies; shift, control or
 /// command swaps rotate and pan) and scrolling or pinching dollies. The pointer is an open hand
@@ -17,14 +17,15 @@ final class OrbitMTKView: MTKView {
     private let marksView = PullMarksView()
 
     private enum Interaction {
+        case primaryPress(NSEvent)
         case pulling
         /// A camera gesture by `button`, with the pointer's last position (top-left origin).
         case camera(CameraGesture, button: Int, last: CGPoint)
     }
     var onDelete: (() -> Void)?
     var onClick: ((PointerRay) -> Void)?
-    private var clickStart: CGPoint?
     private var interaction: Interaction?
+    private static let dragThreshold: CGFloat = 4
 
     private var cursor = NSCursor.arrow {
         didSet { if cursor != oldValue { cursor.set() } }
@@ -54,7 +55,7 @@ final class OrbitMTKView: MTKView {
     required init(coder: NSCoder) { fatalError("OrbitMTKView is created in code") }
 
     override var acceptsFirstResponder: Bool { true }
-    /// The first click into an inactive window already grabs or turns, as in a browser.
+    /// Pointer gestures also work on the first click into an inactive window.
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     /// Sizes the drawable to the view times the backing scale times the quality's resolution scale.
@@ -116,13 +117,17 @@ final class OrbitMTKView: MTKView {
 
     override func mouseDown(with event: NSEvent) {
         guard interaction == nil else { return }
-        if onClick != nil {
-            window?.makeFirstResponder(self)
-            clickStart = location(event)
-            begin(.left, event)
-            return
+        if onClick != nil { window?.makeFirstResponder(self) }
+        if onClick != nil || stage.objectClicked != nil {
+            interaction = .primaryPress(event)
+        } else {
+            beginPrimaryDrag(event)
         }
-        if stage.player.grab(ray(event)) {
+    }
+
+    private func beginPrimaryDrag(_ event: NSEvent) {
+        // Editing moves the camera even when the gesture starts over a movable body.
+        if onClick == nil, stage.player.grab(ray(event)) {
             interaction = .pulling
             cursor = .closedHand
             return
@@ -146,7 +151,18 @@ final class OrbitMTKView: MTKView {
         interaction = .camera(gesture, button: event.buttonNumber, last: location(event))
     }
 
-    override func mouseDragged(with event: NSEvent) { move(event) }
+    private func isDrag(from press: NSEvent, to event: NSEvent) -> Bool {
+        let start = press.locationInWindow, now = event.locationInWindow
+        return hypot(now.x - start.x, now.y - start.y) >= Self.dragThreshold
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        if case .primaryPress(let press) = interaction {
+            guard isDrag(from: press, to: event) else { return }
+            beginPrimaryDrag(press)
+        }
+        move(event)
+    }
     override func rightMouseDragged(with event: NSEvent) { move(event) }
     override func otherMouseDragged(with event: NSEvent) { move(event) }
 
@@ -156,10 +172,6 @@ final class OrbitMTKView: MTKView {
             stage.player.drag(ray(event))
         case .camera(let gesture, let button, let last):
             let now = location(event)
-            if let start = clickStart {
-                guard hypot(now.x - start.x, now.y - start.y) > 4 else { return }
-                clickStart = nil
-            }
             interaction = .camera(gesture, button: button, last: now)
             let dx = Float(now.x - last.x), dy = Float(now.y - last.y), height = Float(bounds.height)
             moveCamera { camera in
@@ -169,12 +181,25 @@ final class OrbitMTKView: MTKView {
                 case .dolly: camera.dolly(wheelPixels: dy)
                 }
             }
-        case nil:
+        case .primaryPress, nil:
             break
         }
     }
 
-    override func mouseUp(with event: NSEvent) { end(event) }
+    override func mouseUp(with event: NSEvent) {
+        if case .primaryPress(let press) = interaction {
+            interaction = nil
+            if !isDrag(from: press, to: event) {
+                if let onClick {
+                    onClick(ray(press))
+                } else {
+                    stage.objectClicked?(ray(press), press.clickCount == 2)
+                }
+            }
+        } else {
+            end(event)
+        }
+    }
     override func rightMouseUp(with event: NSEvent) { end(event) }
     override func otherMouseUp(with event: NSEvent) { end(event) }
 
@@ -188,11 +213,6 @@ final class OrbitMTKView: MTKView {
         default:
             return
         }
-        if let start = clickStart, event.buttonNumber == 0 {
-            let end = location(event)
-            if hypot(end.x - start.x, end.y - start.y) <= 4 { onClick?(ray(event)) }
-        }
-        clickStart = nil
         interaction = nil
         cursor = onClick != nil ? .crosshair : (stage.player.canPull(at: ray(event)) ? .openHand : .arrow)
     }
@@ -210,6 +230,7 @@ final class OrbitMTKView: MTKView {
     /// While pulling, the wheel moves the drag plane by its raw delta, as the WebGPU viewer's
     /// DragPull takes it; otherwise it dollies the camera.
     private func wheel(_ delta: WheelDelta, _ event: NSEvent) {
+        if case .primaryPress(let press) = interaction { beginPrimaryDrag(press) }
         if case .pulling = interaction {
             stage.player.changePullDepth(wheelPixels: delta.pixels, eye: ray(event).eye)
         } else {
