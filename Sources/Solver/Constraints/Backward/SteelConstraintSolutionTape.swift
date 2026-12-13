@@ -147,6 +147,8 @@ final class SteelConstraintSolutionTape {
         private(set) var incomingSpeed: MTLBuffer?
         private(set) var forceSpeed: MTLBuffer?
         private var solveRHS, endSpeed: MTLBuffer?
+        private var pinch: (plan: MTLBuffer, impulses: MTLBuffer, speed: MTLBuffer)?
+        private(set) var pinchCount = 0
         private(set) var rowBound: Int?
 
         func finishRecording() {
@@ -155,6 +157,11 @@ final class SteelConstraintSolutionTape {
             guard inputs.count > 1 else { return }
             let counts = inputs[1].contents().assumingMemoryBound(to: Int32.self)
             rowBound = Int(UnsafeBufferPointer(start: counts, count: worlds).max() ?? 0)
+            if let plan = pinch?.plan {
+                let header = plan.contents().assumingMemoryBound(to: SIMD2<Int32>.self)
+                pinchCount = (0..<worlds).reduce(0) { max($0, Int(header[$1].x)) }
+                if pinchCount == 0 { pinch = nil }
+            }
         }
         private(set) var result: MTLBuffer?
 
@@ -192,6 +199,28 @@ final class SteelConstraintSolutionTape {
         func captureEnd(_ solver: SteelMetalSolver, encoder: MTLComputeCommandEncoder) throws {
             result = try SteelConstraintSolutionTape.snapshot(solver.bRowLambda, solver: solver, encoder: encoder)
             endSpeed = try SteelConstraintSolutionTape.snapshot(solver.bVOut, solver: solver, encoder: encoder)
+        }
+
+        // Save membership and the exact normal-load mask used by each disk.
+        // The dense block matrices and all APG iterates stay off the tape.
+        func capturePinch(_ solver: SteelMetalSolver, encoder: MTLComputeCommandEncoder, blocks: SteelPinchBlocks) throws {
+            let bytes = worlds * (rows + 1) * MemoryLayout<SIMD2<Int32>>.stride
+            guard let library = solver.constraintPullbackLibrary,
+                let plan = solver.device.makeBuffer(length: bytes, options: .storageModeShared)
+            else { throw SteelMetalRunError.scratchAllocationFailed(name: "pinch membership", bytes: bytes) }
+            var p = params
+            encoder.setBytes(&p, length: MemoryLayout<SteelMetalSolver.Params>.stride, index: 0)
+            let buffers = [
+                inputs[0], inputs[1], blocks.bBlkNg, blocks.bBlkGs, blocks.bBlkRowId,
+                blocks.bBlkMu, blocks.bBlkPatchMask, plan,
+            ]
+            for (i, b) in buffers.enumerated() { encoder.setBuffer(b, offset: 0, index: i + 1) }
+            let kernel = try SteelShaderResources.backwardPipeline("steel_capture_pinch", in: library)
+            solver.dispatch(encoder, kernel, threads: worlds)
+            pinch = try (
+                plan, SteelConstraintSolutionTape.snapshot(solver.bRowLambda, solver: solver, encoder: encoder),
+                SteelConstraintSolutionTape.snapshot(solver.bVOut, solver: solver, encoder: encoder)
+            )
         }
 
         private var directCapacity: Int { min(max(1, rowBound ?? rows), rows, Self.localFactorWidth) }
@@ -236,6 +265,19 @@ final class SteelConstraintSolutionTape {
             guard let scratch = workspace ?? solver.device.makeBuffer(length: words * 4, options: .storageModePrivate),
                 scratch.length >= words * 4
             else { throw SteelMetalRunError.scratchAllocationFailed(name: "constraint adjoint", bytes: words * 4) }
+            let groups = pinchCount
+            let blockRHS: MTLBuffer?
+            if pinch != nil, groups > 0 {
+                guard let buffer = solver.device.makeBuffer(length: rhs.length, options: .storageModePrivate)
+                else { throw SteelMetalRunError.scratchAllocationFailed(name: "pinch RHS", bytes: rhs.length) }
+                encoder.setBuffer(buffer, offset: 0, index: 0)
+                var count = UInt32(buffer.length / 4)
+                encoder.setBytes(&count, length: 4, index: 1)
+                solver.dispatch(encoder, solver.fillZero, threads: Int(count))
+                blockRHS = buffer
+            } else {
+                blockRHS = nil
+            }
             var pp = params
             encoder.setBytes(&pp, length: MemoryLayout<SteelMetalSolver.Params>.stride, index: 0)
             let model = solver.bModel
@@ -252,7 +294,31 @@ final class SteelConstraintSolutionTape {
             let localBytes = 4 * directCapacity * (directCapacity + 6)
             encoder.setThreadgroupMemoryLength((localBytes + 15) & ~15, index: 0)
             let lanes = options.z == 0 ? 32 : Self.overflowFactorLanes
+            if let pinch, let blockRHS, groups > 0 {
+                // Pinch groups contain contact rows only. Binding 11 is otherwise the closure factor table.
+                encoder.setBuffer(pinch.plan, offset: 0, index: 11)
+                encoder.setBuffer(result, offset: 0, index: 13)
+                encoder.setBuffer(pinch.impulses, offset: 0, index: 14)
+                encoder.setBuffer(pinch.speed, offset: 0, index: 16)
+                encoder.setBuffer(blockRHS, offset: 0, index: 22)
+                // Each group updates velocity and its own impulses. Pass their cotangents
+                // to the preceding group, and finally to the ordinary PGS endpoint.
+                for group in (1...groups).reversed() {
+                    options.x = geometry | (UInt32(group) << 2)
+                    encoder.setBytes(&options, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 28)
+                    solver.dispatch(encoder, pipeline, threads: lanes * worlds * seeds, threadgroup: lanes)
+                }
+                for index in [11, 13, 14, 16, 22] { encoder.setBuffer(buffers[index - 1], offset: 0, index: index) }
+                options.x = geometry
+                encoder.setBytes(&options, length: MemoryLayout<SIMD4<UInt32>>.stride, index: 28)
+            }
             solver.dispatch(encoder, pipeline, threads: lanes * worlds * seeds, threadgroup: lanes)
+            if let blockRHS, let lib = solver.constraintPullbackLibrary {
+                encoder.setBuffer(blockRHS, offset: 0, index: 0)
+                encoder.setBuffer(rhs, offset: 0, index: 1)
+                let add = try SteelShaderResources.backwardPipeline("steel_add_speed_cotangent", in: lib)
+                solver.dispatch(encoder, add, threads: worlds * rows * seeds)
+            }
         }
 
         /// Accumulate this pass's RHS cotangent on gap, incoming speed, free speed and target.
