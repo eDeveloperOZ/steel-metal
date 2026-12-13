@@ -24,13 +24,14 @@ func steelClassify(_ error: Error) -> steel_status {
         return steel_status(STEEL_ERROR_UNSUPPORTED)
     case let error as SteelMetalRunError:
         switch error {
-        case .rowCapacityExceeded, .torsionCapacityExceeded: return steel_status(STEEL_ERROR_CAPACITY)
+        case .rowCapacityExceeded: return steel_status(STEEL_ERROR_ROW_CAPACITY)
+        case .torsionCapacityExceeded: return steel_status(STEEL_ERROR_CAPACITY)
         case .nonFiniteState: return steel_status(STEEL_ERROR_NON_FINITE)
         default: return steel_status(STEEL_ERROR_METAL)
         }
     case let error as SteelStepError:
         switch error {
-        case .rowCapacityExceeded: return steel_status(STEEL_ERROR_CAPACITY)
+        case .rowCapacityExceeded: return steel_status(STEEL_ERROR_ROW_CAPACITY)
         case .nonFiniteState: return steel_status(STEEL_ERROR_NON_FINITE)
         }
     case let error as SteelResidentError:
@@ -801,9 +802,6 @@ final class SteelSimulation {
             throw SteelCError.invalid("dt must be finite and positive (got \(desc.dt))")
         }
         guard desc.iterations >= 1 else { throw SteelCError.invalid("iterations must be at least 1") }
-        guard desc.max_rows_per_world >= 1, desc.max_contact_pairs_per_world >= 1 else {
-            throw SteelCError.invalid("row and contact pair capacities must be at least 1")
-        }
         let mode = try desc.resolvedSolveMode()
         let useColored = mode == .colored
         let (response, requestedOptions) = try desc.solverSettings(scene: builder.imported?.description.solver, mode: mode)
@@ -833,10 +831,15 @@ final class SteelSimulation {
             throw SteelCError(Int32(STEEL_ERROR_METAL), "no Metal device")
         }
         let worlds = Int(desc.worlds)
-        let capacity = SteelCapacity(
-            maxRowsPerWorld: Int(desc.max_rows_per_world),
-            maxContactPairsPerWorld: Int(desc.max_contact_pairs_per_world), constraintFamilies: familyLimits)
         let collisionPairBudget = desc.collision_pair_budget == 0 ? nil : Int(desc.collision_pair_budget)
+        func resolvedCapacity(for model: SteelModel) -> SteelCapacity {
+            let auto = SteelCapacity.recommended(for: model, constraintFamilies: familyLimits)
+            return SteelCapacity(
+                maxRowsPerWorld: desc.max_rows_per_world == 0 ? auto.maxRowsPerWorld : Int(desc.max_rows_per_world),
+                maxContactPairsPerWorld: desc.max_contact_pairs_per_world == 0
+                    ? auto.maxContactPairsPerWorld : Int(desc.max_contact_pairs_per_world),
+                constraintFamilies: familyLimits)
+        }
         if useColored {
             guard collisionPairBudget == nil else { throw Self.unsupportedColored("collision pair budget") }
             guard desc.contacts == STEEL_CONTACTS_AUTO,
@@ -894,6 +897,7 @@ final class SteelSimulation {
             principalRotation = compiled.principalRotation
             let linkFriction = try Self.applyWorldParameters(desc, to: &model)
             options = compiled.options
+            let capacity = resolvedCapacity(for: model)
             if let binding = compiled.contacts {
                 model.setContactPatchLinkFriction(linkFriction)
                 let pipeline = try SteelCollisionPipeline(
@@ -986,6 +990,7 @@ final class SteelSimulation {
                 model.contactShapeAdhesion = builder.shapes.map { SIMD2($0.adhesion, $0.contactGap ?? options.contactMargin / 2) }
                 if builder.ground.enabled { model.contactShapeAdhesion.append(SIMD2(builder.groundAdhesion, builder.groundContactGap ?? options.contactMargin / 2)) }
             }
+            let capacity = resolvedCapacity(for: model)
             backend = .serial(
                 try SteelResidentSolver(
                     model: model, initialState: SteelState(model: model),
@@ -994,6 +999,7 @@ final class SteelSimulation {
                     configuration: configuration, failurePolicy: policy),
                 contacts: steel_contacts(STEEL_CONTACTS_PIPELINE))
         } else {
+            let capacity = resolvedCapacity(for: model)
             backend = .serial(
                 try SteelResidentSolver(
                     model: model, initialState: SteelState(model: model), options: options,
@@ -1128,31 +1134,34 @@ final class SteelSimulation {
         bindings = [:]
         guard substeps >= 1 else { throw SteelCError.invalid("substeps must be at least 1") }
         let views = try bound.keys.sorted().map { (try view($0), bound[$0]!) }
-        var submitted = false
+        let resident = try self.resident
+        let beforeSteps = resident.stepCount
         defer {
-            if submitted {
-                time += Double(substeps) * Double(dt)
-                substepCount += UInt64(substeps)
+            let delta = resident.stepCount - beforeSteps
+            if delta > 0 {
+                time += Double(delta) * Double(dt)
+                substepCount += UInt64(delta)
             }
         }
-        try resident.run(
-            steps: substeps, dt: dt, afterStepInterval: substeps, waitUntilCompleted: wait,
-            beforeStep: { command, _, index in
-                if index == 0 && !views.isEmpty {
-                    guard let blit = command.makeBlitCommandEncoder() else {
-                        throw SteelCError(Int32(STEEL_ERROR_METAL), "cannot create a blit encoder")
-                    }
-                    for (target, source) in views {
-                        let bytes = target.shape.reduce(4, *)
-                        guard bytes > 0 else { continue }
-                        blit.copy(
-                            from: source.buffer, sourceOffset: source.offset, to: target.buffer,
-                            destinationOffset: target.offset, size: bytes)
-                    }
-                    blit.endEncoding()
+        let beforeStep: ((MTLCommandBuffer, SteelResidentState, Int) throws -> Void)? = views.isEmpty ? nil : {
+            command, _, index in
+            if index == 0 {
+                guard let blit = command.makeBlitCommandEncoder() else {
+                    throw SteelCError(Int32(STEEL_ERROR_METAL), "cannot create a blit encoder")
                 }
-            },
-            afterStep: { _, _, _ in submitted = true })
+                for (target, source) in views {
+                    let bytes = target.shape.reduce(4, *)
+                    guard bytes > 0 else { continue }
+                    blit.copy(
+                        from: source.buffer, sourceOffset: source.offset, to: target.buffer,
+                        destinationOffset: target.offset, size: bytes)
+                }
+                blit.endEncoding()
+            }
+        }
+        try resident.runWithIdempotentInputCopy(
+            steps: substeps, dt: dt, afterStepInterval: substeps, waitUntilCompleted: wait,
+            beforeStep: beforeStep)
     }
 
     /// Convert a uint8 mask (worlds or worlds + 1 entries) to a Bool mask.
@@ -1386,6 +1395,24 @@ final class SteelSimulation {
             if failure.contactsIncomplete { status[failure.world] |= UInt8(STEEL_WORLD_LAST_CONTACTS) }
         }
         return status
+    }
+
+    func memoryUsage() -> steel_memory_usage {
+        var usage = steel_memory_usage()
+        switch backend {
+        case .serial(let serial, _):
+            usage.allocated_bytes = UInt64(serial.device.currentAllocatedSize)
+            usage.recommended_max_bytes = UInt64(serial.device.recommendedMaxWorkingSetSize)
+            usage.sparse_resident_bytes = UInt64(serial.sparseRowResidentBytes)
+            usage.sparse_virtual_bytes = UInt64(serial.sparseRowVirtualBytes)
+            usage.mapped_rows_per_world = UInt32(serial.mappedRowCapacity)
+            usage.max_rows_per_world = UInt32(serial.maxRowsPerWorld)
+        case .colored(let colored):
+            let device = colored.solver.device
+            usage.allocated_bytes = UInt64(device.currentAllocatedSize)
+            usage.recommended_max_bytes = UInt64(device.recommendedMaxWorkingSetSize)
+        }
+        return usage
     }
 }
 
