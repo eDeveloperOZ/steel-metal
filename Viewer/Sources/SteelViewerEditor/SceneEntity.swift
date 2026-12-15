@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright (c) 2026 Skild AI and the Steel contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import Assets
 import Foundation
 import Scene
 import simd
@@ -16,6 +17,7 @@ struct SceneEntity: Identifiable {
     var position: SIMD3<Double>
     var support: UUID?
     var rotationDegrees = SIMD3<Double>.zero
+    var importReport: AssetImportReport?
     var fixedBase: Bool?
     var boxSize: SIMD3<Double>?
     var catalogSource: URL?

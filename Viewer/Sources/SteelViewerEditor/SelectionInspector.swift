@@ -10,7 +10,12 @@ struct SelectionInspector: View {
         if editor.preview == nil, let id = editor.selectedID, let entity = editor.scene.entity(id),
             entity.kind != .table
         {
-            TransformFields(editor: editor, entity: entity).id(id)
+            VStack(alignment: .leading, spacing: 8) {
+                TransformFields(editor: editor, entity: entity)
+                if let report = entity.importReport {
+                    ImportReportInspector(name: entity.name, report: report)
+                }
+            }.id(id)
         }
     }
 }
