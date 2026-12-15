@@ -230,6 +230,7 @@ struct Params {
     uint prepOverflowAddrLo;
     uint prepOverflowAddrHi;
     uint warmSlotStride;
+    uint contactWarmStart;
 };
 
 inline bool steel_sparse_aborted(constant Params& P) {
@@ -1686,11 +1687,15 @@ kernel void steel_publish_motion(constant Params& P [[buffer(0)]],
 #if STEEL_DEVICE_DYNAMICS_SCRATCH
                                  device float4* scratch [[buffer(16)]],
 #endif
-                                 constant uint& publishLocal [[buffer(17)]],
+                                 constant uint& publishFlags [[buffer(17)]],
                                  device float4* localPositions [[buffer(18)]],
                                  device float4* localRotations [[buffer(19)]],
 #if STEEL_SMALL_GROUP_MASS && STEEL_DYNAMICS_JOINTS <= 64
                                  device const int* jointDepth [[buffer(20)]],
+#endif
+                                 const device uint* artAsleep [[buffer(21)]],
+                                 const device float* controls [[buffer(22)]],
+#if STEEL_SMALL_GROUP_MASS && STEEL_DYNAMICS_JOINTS <= 64
                                  uint art [[threadgroup_position_in_grid]],
                                  uint lane [[thread_index_in_threadgroup]]) {
 #else
@@ -1698,6 +1703,29 @@ kernel void steel_publish_motion(constant Params& P [[buffer(0)]],
 #endif
     if (art >= P.articulationCount)
         return;
+    const bool publishLocal = (publishFlags & 1u) != 0u;
+    const bool cullSleeping = (publishFlags & 2u) != 0u;
+    bool frozenForBroadphase = false;
+    if (cullSleeping && artAsleep[art] != 0u) {
+        frozenForBroadphase = true;
+        const int j0 = T_AJS(art), j1 = T_AJS(art + 1u);
+        for (int jj = j0; frozenForBroadphase && jj < j1; ++jj) {
+            const int d0 = T_JQD(jj), d1 = T_JQD(jj + 1);
+            for (int d = d0; d < d1; ++d) {
+                if (controls[2 * P.dofCount + d] != 0.0f) {
+                    frozenForBroadphase = false;
+                    break;
+                }
+            }
+            if (frozenForBroadphase && P.hasBodyWrenches) {
+                const device packed_float3* wrench =
+                    (const device packed_float3*)(controls + 3 * P.dofCount + 6 * T_JC(jj));
+                if (any(float3(wrench[0]) != 0.0f) || any(float3(wrench[1]) != 0.0f)) {
+                    frozenForBroadphase = false;
+                }
+            }
+        }
+    }
     int start = T_AJS(art), end = T_AJS(art + 1);
 #if STEEL_SMALL_GROUP_MASS && STEEL_DYNAMICS_JOINTS <= 64
     // Dependencies run from parent to child. Siblings can publish together.
@@ -1772,7 +1800,9 @@ kernel void steel_publish_motion(constant Params& P [[buffer(0)]],
         if (target < 0)
             continue;
         uint world = uint(child) / (P.bodyCount / P.worldCount);
-        positions[target] = float4(pose.p.xyz + worldOrigins[world].xyz, positions[target].w);
+        const float wPrev = positions[target].w;
+        const float wOut = wPrev == 0.0f ? 0.0f : (frozenForBroadphase ? -1.0f : 1.0f);
+        positions[target] = float4(pose.p.xyz + worldOrigins[world].xyz, wOut);
         rotations[target] = pose.q;
         linear[target] = float4(v + cross(w, pose.p.xyz - origin), 0);
         angular[target] = float4(w, 0);
@@ -1953,9 +1983,9 @@ kernel void steel_update_sleep(
         const bool wasAsleep = asleep[art] != 0;
         const uint previous = state[art].z;
         // Frozen contacts can disappear from detection. Keep the last sleeping
-        // component connected until something wakes it.
+        // component connected and supported until something wakes it.
         const bool keepParent = wasAsleep && previous >= first && previous <= art;
-        state[art].zw = uint2(keepParent ? previous : art, wasAsleep ? 0u : sleep_previously_awake);
+        state[art].zw = uint2(keepParent ? previous : art, wasAsleep ? sleep_supported : sleep_previously_awake);
     }
     if (timing.x == 0) {
         for (uint art = first; art < end; ++art) {
@@ -6165,6 +6195,47 @@ kernel void steel_capture_target_slopes(constant Params& P [[buffer(0)]],
 }
 #endif
 
+// Compute indirect threadgroup counts for world-minor row kernels over only
+// [0, min(max_w rowCount[w], P.mappedMaxRows) * P.worldCount) instead of full
+// row capacity. Writes three MTLDispatchThreadgroupsIndirectArguments entries:
+// offset 0 (tgWidth=256), offset 12 (tgWidth=128), offset 24 (tgWidth=64).
+kernel void steel_row_dispatch_args(constant Params& P [[buffer(0)]],
+                                    const device int* rowCount [[buffer(1)]],
+                                    device uint* args [[buffer(2)]],
+                                    uint tid [[thread_index_in_threadgroup]]) {
+    uint localMax = 0u;
+    for (uint w = tid; w < P.worldCount; w += 256u) {
+        int c = rowCount[w];
+        if (c > 0)
+            localMax = max(localMax, uint(c));
+    }
+    threadgroup uint shared[8];
+    uint s = simd_max(localMax);
+    if ((tid & 31u) == 0u)
+        shared[tid >> 5] = s;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0u) {
+        uint maxRows = 0u;
+        for (uint k = 0u; k < 8u; ++k)
+            maxRows = max(maxRows, shared[k]);
+        maxRows = min(maxRows, P.mappedMaxRows);
+        uint active = maxRows * P.worldCount;
+        args[0] = (active + 255u) / 256u;
+        args[1] = 1u;
+        args[2] = 1u;
+        args[3] = (active + 127u) / 128u;
+        args[4] = 1u;
+        args[5] = 1u;
+        args[6] = (active + 63u) / 64u;
+        args[7] = 1u;
+        args[8] = 1u;
+        // Offset 36: 2D world-coherent dispatch (x = row in world, y = world), tgWidth = 32.
+        args[9] = (maxRows + 31u) / 32u;
+        args[10] = P.worldCount;
+        args[11] = 1u;
+    }
+}
+
 kernel void steel_response(constant Params& P [[buffer(0)]],
                            device int* rowBlockMeta [[buffer(1)]],
                            const device int* dofArticulation [[buffer(2)]],
@@ -6194,10 +6265,10 @@ kernel void steel_response(constant Params& P [[buffer(0)]],
 #if STEEL_RECORD_PULLBACK && STEEL_FACTOR_ROWS
                            device float* physicalResponse [[buffer(24)]],
 #endif
-                           uint tid [[thread_position_in_grid]]) {
-    uint i = tid / P.worldCount;
-    uint w = tid - i * P.worldCount;
-    if (i >= P.mappedMaxRows || (int)i >= rowCount[w])
+                           uint2 tid [[thread_position_in_grid]]) {
+    uint i = tid.x;
+    uint w = tid.y;
+    if (w >= P.worldCount || i >= P.mappedMaxRows || (int)i >= rowCount[w])
         return;
     const uint gi = w * MAX_ROWS + i;
     const uint slotIdx = steel_row_slot(w, i, P.worldCount);
@@ -6262,62 +6333,112 @@ kernel void steel_response(constant Params& P [[buffer(0)]],
 #else
         constexpr bool prescribed = false;
 #endif
-        for (int k = 0; k < n; k++)
-            y[k] = prescribed ? 0.0f : J[slot * BLOCK_DOFS + k];
-#if STEEL_FACTOR_ROWS
-        if (prescribed)
-            for (int k = 0; k < n; k++)
-                prescribedVelocity += J[slot * BLOCK_DOFS + k] * vHat[start + k];
+        const bool needsPhysicalY =
+#if !STEEL_FACTOR_ROWS || STEEL_RECORD_PULLBACK
+            true;
+#else
+            firstTangent || patchTangent || (momentRole == 3 || momentRole == 4)
+#if STEEL_COUPLED_MODE
+            || coupledTangent
 #endif
+            ;
+#endif
+        const device float* Jslot = J + slot * BLOCK_DOFS;
+        const device float* Jprev =
+            classifySlip ? (rowJ + steel_row_slot(gi - 1, P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS) : nullptr;
+        const device float* Jspin =
+            patchTangent ? (rowJ + steel_row_slot(uint(spinGi), P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS)
+                         : nullptr;
+        for (int k = 0; k < n; k++) {
+            const float jk = Jslot[k];
+            y[k] = prescribed ? 0.0f : jk;
+            if (jk != 0.0f) {
+                const float vhk = vHat[start + k];
+                incident += jk * vhk;
+#if STEEL_FACTOR_ROWS
+                if (prescribed)
+                    prescribedVelocity += jk * vhk;
+#endif
+                if (canImpact)
+                    initial += jk * vStart[start + k];
+                if (classifySlip)
+                    incomingSlip.y += jk * vStart[start + k];
+            }
+            if (classifySlip) {
+                const float vsk = vStart[start + k];
+                incomingSlip.x += Jprev[k] * vsk;
+                if (patchTangent)
+                    incomingSlip.z += Jspin[k] * vsk;
+            }
+        }
+        int firstNz = n;
         for (int r = n - 1; r >= 0; r--) {
-            if (y[r] == 0)
+            if (y[r] == 0.0f)
                 continue;
-            y[r] /= L[r * n + r];
+            firstNz = r;
+            const float yr = y[r] / L[r * n + r];
+            y[r] = yr;
             for (int k = 0; k < r; k++)
-                y[k] -= L[r * n + k] * y[r];
+                y[k] -= L[r * n + k] * yr;
         }
 #if STEEL_FACTOR_ROWS
         // At most the two bodies' ancestor chains: the host sizes BLOCK_DOFS
         // for them (SteelMetalSolver.rowBlockDofs).
-        for (int k = 0; k < n; k++)
-            if (y[k] != 0)
-                entries[entryCount++] = float2(y[k], as_type<float>(uint(start + k - worldBase)));
-#endif
-        for (int r = 0; r < n; r++) {
-            float sv = y[r];
-            for (int k = 0; k < r; k++)
-                sv -= L[r * n + k] * y[k];
-            y[r] = sv / L[r * n + r];
-        }
-        for (int k = 0; k < n; k++) {
-#if !STEEL_FACTOR_ROWS
-            Y[slot * BLOCK_DOFS + k] = y[k];
-#elif STEEL_RECORD_PULLBACK
-            // The solve keeps packed Z, but the endpoint differentiates the physical response.
-            physicalResponse[gi * ROW_STRIDE + slot * BLOCK_DOFS + k] = y[k];
-#endif
-            diag += J[slot * BLOCK_DOFS + k] * y[k];
-            if (firstTangent)
-                tangentCross += rowJ[steel_row_slot(gi + 1, P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS + k] * y[k];
-#if STEEL_COUPLED_MODE
-            if (coupledTangent)
-                coupledCross += rowJ[steel_row_slot(uint(contactNormal), P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS + k] * y[k];
-#endif
-            if (patchTangent)
-                spinCross += rowJ[steel_row_slot(uint(spinGi), P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS + k] * y[k];
-            if (momentRole == 3 || momentRole == 4) {
-                normalCross += rowJ[steel_row_slot(uint(normalGi), P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS + k] * y[k];
-                if (momentRole == 4)
-                    tippingCross += rowJ[steel_row_slot(gi - 1, P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS + k] * y[k];
+        for (int k = firstNz; k < n; k++) {
+            const float zk = y[k];
+            if (zk != 0.0f) {
+                entries[entryCount++] = float2(zk, as_type<float>(uint(start + k - worldBase)));
+                if (!needsPhysicalY)
+                    diag += zk * zk;
             }
-            incident += J[slot * BLOCK_DOFS + k] * vHat[start + k];
-            if (canImpact)
-                initial += J[slot * BLOCK_DOFS + k] * vStart[start + k];
-            if (classifySlip) {
-                incomingSlip.xy += float2(rowJ[steel_row_slot(gi - 1, P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS + k], J[slot * BLOCK_DOFS + k])
-                                   * vStart[start + k];
+        }
+#endif
+        if (needsPhysicalY) {
+            for (int r = firstNz; r < n; r++) {
+                float sv = y[r];
+                for (int k = firstNz; k < r; k++)
+                    sv -= L[r * n + k] * y[k];
+                y[r] = sv / L[r * n + r];
+            }
+            const device float* Jnext =
+                firstTangent ? (rowJ + steel_row_slot(gi + 1, P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS) : nullptr;
+#if STEEL_COUPLED_MODE
+            const device float* Jcoupled =
+                coupledTangent
+                    ? (rowJ + steel_row_slot(uint(contactNormal), P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS)
+                    : nullptr;
+#endif
+            const device float* Jnormal =
+                (momentRole == 3 || momentRole == 4)
+                    ? (rowJ + steel_row_slot(uint(normalGi), P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS)
+                    : nullptr;
+            const device float* Jtip =
+                (momentRole == 4) ? (rowJ + steel_row_slot(gi - 1, P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS)
+                                  : nullptr;
+            for (int k = 0; k < n; k++) {
+                const float yk = y[k];
+#if !STEEL_FACTOR_ROWS
+                Y[slot * BLOCK_DOFS + k] = yk;
+#elif STEEL_RECORD_PULLBACK
+                // The solve keeps packed Z, but the endpoint differentiates the physical response.
+                physicalResponse[gi * ROW_STRIDE + slot * BLOCK_DOFS + k] = yk;
+#endif
+                if (yk == 0.0f)
+                    continue;
+                diag += Jslot[k] * yk;
+                if (firstTangent)
+                    tangentCross += Jnext[k] * yk;
+#if STEEL_COUPLED_MODE
+                if (coupledTangent)
+                    coupledCross += Jcoupled[k] * yk;
+#endif
                 if (patchTangent)
-                    incomingSlip.z += rowJ[steel_row_slot(uint(spinGi), P.worldCount) * ROW_STRIDE + slot * BLOCK_DOFS + k] * vStart[start + k];
+                    spinCross += Jspin[k] * yk;
+                if (momentRole == 3 || momentRole == 4) {
+                    normalCross += Jnormal[k] * yk;
+                    if (momentRole == 4)
+                        tippingCross += Jtip[k] * yk;
+                }
             }
         }
     }
@@ -8852,7 +8973,7 @@ kernel void steel_warm_seed(constant Params& P [[buffer(0)]],
         return;
     uint gi = w * MAX_ROWS + i;
     int id = rowBlockMeta[gi * 8 + 4];
-    float lambda = id >= 0 ? warmStore[id] : 0.0f;
+    float lambda = (P.contactWarmStart != 0 && id >= 0) ? warmStore[id] : 0.0f;
     int type = rowType[gi];
     // Limits and drives have a stable prefix. Both full and per-world resets
     // clear this position-pass snapshot along with contact history.
